@@ -60,7 +60,7 @@ ssh -t -o ExitOnForwardFailure=yes -L 127.0.0.1:8766:127.0.0.1:8766 "$BENCH_HOST
 
 For automatic corner suggestions, install `opencv-python-headless` in the Python environment running Agent Eyes and add `--opencv` to `view --tap`. **Suggest corners** outlines a candidate quadrilateral. If it selects the bezel, use **Set screen** to mark the active display yourself. Manual calibration uses only the Python standard library.
 
-Plain `view` serves a read-only feed. Use `view --public-tap --opencv` to let anyone visiting the viewer calibrate and tap directly, including through a public tunnel. Each private `--tap` process prints a new control link. Anyone with that full link can tap while it runs. The first tap opens the serial port, and the viewer holds it until exit to avoid resets between taps. Stop the control viewer before starting another serial session or flashing. Select a port with `--port PATH` before `view` if needed.
+Plain `view` serves a read-only feed. Use `view --public-tap --opencv` to let anyone visiting the viewer calibrate and tap directly, including through a public tunnel. Each private `--tap` process prints a new control link. Anyone with that full link can tap while it runs. The first tap opens the serial port, and the viewer holds it until exit to avoid resets between taps. Choose **Release serial** to free the viewer’s connection or ask an Agent Eyes serial session on the same port to exit after its current command. The camera stays live. The next tap opens the port again. Older sessions and third-party serial monitors must be closed by their owner. Select a port with `--port PATH` before `view` if needed.
 
 ## Setup and device selection
 

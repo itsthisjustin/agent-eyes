@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import select
 import secrets
+import socket
 import threading
 import stat
 import subprocess
@@ -179,8 +180,7 @@ def view(args):
         # Keep calibration and frames in the same orientation for this viewer.
         if args.rotate is None:
             args.rotate = saved_rotation()
-        controls = b"""<style>section{position:fixed;bottom:0;left:0;background:#171717;padding:.5rem}
-button{font:inherit;padding:.3rem}svg{position:fixed;pointer-events:none}</style>"""
+        controls = b"<style>" + (ROOT / "tap-view.css").read_bytes() + b"</style>"
         body = '<body data-camera-key="{}"{}{}>'.format(
             hashlib.sha256(json.dumps([args.camera,args.rotate]).encode()).hexdigest(),
             ' data-opencv' if args.opencv else '',
@@ -192,7 +192,7 @@ button{font:inherit;padding:.3rem}svg{position:fixed;pointer-events:none}</style
     class Preview(BaseHTTPRequestHandler):
         def do_POST(self):
             nonlocal serial_fd
-            if not token or self.path not in ("/calibrate", "/tap", "/detect"):
+            if not token or self.path not in ("/calibrate", "/tap", "/detect", "/release"):
                 self.send_error(404)
                 return
             if (self.headers.get("Host", "").partition(":")[0] not in ("localhost", "127.0.0.1")
@@ -207,7 +207,23 @@ button{font:inherit;padding:.3rem}svg{position:fixed;pointer-events:none}</style
                 data = json.loads(self.rfile.read(size))
                 if not isinstance(data, dict):
                     raise ValueError("Expected a JSON object.")
-                if self.path == "/detect":
+                if self.path == "/release":
+                    with serial_lock:
+                        if serial_fd is not None:
+                            serial_context.close()
+                            serial_fd = None
+                            reply = {"message": "Viewer released the serial port."}
+                        else:
+                            port = select_port(args.port)
+                            with socket.socket(socket.AF_UNIX) as client:
+                                client.settimeout(2)
+                                try:
+                                    client.connect(session_socket(os.stat(port).st_rdev))
+                                except (ConnectionRefusedError, FileNotFoundError):
+                                    reply = {"message": "No releasable agent session on this port."}
+                                else:
+                                    reply = {"message": "Release requested. The session exits after its current command."}
+                elif self.path == "/detect":
                     if not args.opencv:
                         self.send_error(404)
                         return
@@ -415,8 +431,49 @@ def execute(op, fd, args, request, result):
 ERRORS = (HarnessError, OSError, termios.error, ValueError, subprocess.SubprocessError)
 
 
+def session_socket(device_number):
+    # Keep the Unix socket path short enough for macOS, even with long checkout paths.
+    folder = Path("/tmp") / f"agent-eyes-{os.getuid()}"
+    folder.mkdir(mode=0o700, exist_ok=True)
+    info = folder.lstat()
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise HarnessError("Unsafe session socket directory.")
+    return str(folder / f"port-{device_number}.sock")
+
+
+def session_lines(fd):
+    # Listen only while owning the serial lock. Complete each operation before yielding the port.
+    path = session_socket(os.fstat(fd).st_rdev)
+    stdin = sys.stdin.fileno()
+    pending = bytearray()
+    with socket.socket(socket.AF_UNIX) as listener:
+        Path(path).unlink(missing_ok=True)
+        listener.bind(path)
+        try:
+            listener.listen()
+            while True:
+                ready, _, _ = select.select([listener, stdin], [], [], 0 if b"\n" in pending else None)
+                if listener in ready:
+                    listener.accept()[0].close()
+                    print("Serial session released from the viewer.", file=sys.stderr)
+                    return
+                if b"\n" not in pending:
+                    chunk = os.read(stdin, 65536)
+                    if not chunk:
+                        if pending:
+                            yield pending.decode(sys.stdin.encoding)
+                        return
+                    pending.extend(chunk)
+                end = pending.find(b"\n")
+                if end >= 0:
+                    yield pending[:end].decode(sys.stdin.encoding)
+                    del pending[:end+1]
+        finally:
+            Path(path).unlink(missing_ok=True)
+
+
 def run_session(fd, args):
-    for line in sys.stdin:
+    for line in session_lines(fd):
         result = {}
         try:
             request = json.loads(line)

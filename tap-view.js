@@ -1,8 +1,9 @@
 // Coordinates are fractions of the visible JPEG, excluding the letterbox.
 const token = document.body.dataset.tapToken || location.hash.slice(1);
 if (token) {
+  document.body.classList.add('controls');
   const bar = document.createElement('section');
-  bar.innerHTML = '<button id="manual">Set screen</button> <button id="detect">Suggest corners</button> <button id="confirm">Use corners</button> <span role="status"></span>';
+  bar.innerHTML = '<nav aria-label="Reader controls"><button id="detect">Suggest corners</button><button id="manual">Set screen</button><button id="confirm" hidden>Use corners</button><button id="release">Release serial</button></nav><span role="status"></span>';
   const overlay = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   overlay.setAttribute('viewBox', '0 0 1 1');
   overlay.setAttribute('preserveAspectRatio', 'none');
@@ -85,7 +86,14 @@ if (token) {
     } catch (e) { message.textContent = e.message; }
     finally { busy = false; }
   };
-  window.addEventListener('resize', draw);
+  bar.querySelector('#release').onclick = async () => {
+    if (busy) return;
+    busy = true;
+    try { message.textContent = (await request('/release', {})).message; }
+    catch (e) { message.textContent = e.message; }
+    finally { busy = false; }
+  };
+  new ResizeObserver(draw).observe(camera);
   camera.addEventListener('framesize', draw);
   reset();
   try {

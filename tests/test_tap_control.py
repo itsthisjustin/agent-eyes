@@ -76,5 +76,23 @@ class TapTest(unittest.TestCase):
                 self.assertEqual(result["command"], "CMD:TAP 0.250000 0.750000")
                 self.assertFalse(result["ack"])
                 self.assertEqual(os.read(master, 128), b"CMD:TAP 0.250000 0.750000\n")
+                self.assertIn("Viewer released", request("release", None)["message"])
+                with subprocess.Popen([CLI, "--port", os.ttyname(slave), "session"],
+                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as agent:
+                    try:
+                        agent.stdin.write('{"op":"read","read_time":0}\n')
+                        agent.stdin.flush()
+                        self.assertTrue(json.loads(agent.stdout.readline())["ok"])
+                        agent.stdin.write('{"op":"send","command":"PING","read_time":0.2}\n')
+                        agent.stdin.flush()
+                        self.assertTrue(select.select([master], [], [], 2)[0])
+                        self.assertEqual(os.read(master, 128), b"PING\n")
+                        self.assertIn("Release requested", request("release", None)["message"])
+                        self.assertTrue(json.loads(agent.stdout.readline())["sent"])
+                        self.assertEqual(agent.wait(timeout=2), 0)
+                    finally:
+                        if agent.poll() is None:
+                            agent.terminate()
+                self.assertIn("No releasable", request("release", None)["message"])
             finally:
                 viewer.terminate()
