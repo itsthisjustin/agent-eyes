@@ -11,9 +11,47 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from urllib.request import urlopen
+from urllib.error import HTTPError
 from unittest.mock import patch
 
 CLI = Path(__file__).resolve().parents[1] / "agent-eyes"
+
+
+class ViewerTest(unittest.TestCase):
+    def test_browser_preview_serves_fresh_frames_and_recovers(self):
+        script = """
+import runpy, sys
+main = runpy.run_path(sys.argv[1])["main"]
+def capture(operation, selector, rotation):
+    assert (operation, selector, rotation) == ("frame", "bench", 90)
+    result = next(replies)
+    if isinstance(result, Exception):
+        raise result
+    return result
+replies = iter([OSError("camera busy"), b"first", b"second"])
+main.__globals__["camera"] = capture
+sys.argv = ["agent-eyes", "--camera", "bench", "--rotate", "90", "view", "--listen-port", "0"]
+sys.exit(main())
+"""
+        with subprocess.Popen([sys.executable, "-c", script, str(CLI)], stdout=subprocess.PIPE,
+                              text=True) as viewer:
+            try:
+                self.assertTrue(select.select([viewer.stdout], [], [], 5)[0])
+                url = viewer.stdout.readline().strip().split()[-1]
+                with urlopen(url, timeout=3) as page:
+                    self.assertIn(b"fetch('/frame.jpg')", page.read())
+                with self.assertRaises(HTTPError) as failure:
+                    urlopen(url + "frame.jpg", timeout=3)
+                with failure.exception as reply:
+                    self.assertEqual(reply.code, 503)
+                    self.assertIn(b"camera busy", reply.read())
+                for expected in (b"first", b"second"):
+                    with urlopen(url + "frame.jpg", timeout=3) as reply:
+                        self.assertEqual(reply.headers["Content-Type"], "image/jpeg")
+                        self.assertEqual(reply.read(), expected)
+            finally:
+                viewer.terminate()
 
 
 class RotationTest(unittest.TestCase):

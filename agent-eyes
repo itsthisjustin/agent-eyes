@@ -3,6 +3,7 @@
 import argparse
 import base64
 import contextlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import fcntl
 import json
 import math
@@ -76,6 +77,72 @@ def camera(operation, selector=None, rotate=None):
             if operation == "frame":
                 return result.read_bytes()
             return json.loads(result.read_text())
+
+
+VIEW_PAGE = b"""<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><title>Agent Eyes camera</title>
+<style>body{margin:0;background:#171717;color:white;font:1rem system-ui}
+img{display:block;width:100%;height:100vh;object-fit:contain}
+output{position:fixed;top:1rem;left:1rem;background:#171717;padding:.4rem}
+output:empty{display:none}</style>
+<img alt="Bench camera"><output aria-live="polite">Connecting to camera...</output>
+<script>
+const camera = document.querySelector('img'), status = document.querySelector('output');
+async function refresh() {
+  let url;
+  try {
+    const reply = await fetch('/frame.jpg');
+    if (!reply.ok) throw new Error(await reply.text());
+    url = URL.createObjectURL(await reply.blob());
+    camera.src = url;
+    await camera.decode();
+    status.textContent = '';
+  } catch (error) {
+    status.textContent = 'Preview paused. ' + error.message + ' Retrying...';
+  } finally {
+    if (url) URL.revokeObjectURL(url);
+    setTimeout(refresh, 1000);
+  }
+}
+refresh();
+</script></html>"""
+
+
+def view(args):
+    class Preview(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.headers.get("Host", "").partition(":")[0] not in ("localhost", "127.0.0.1"):
+                self.send_error(403)
+                return
+            status = 200
+            if self.path == "/":
+                mime, data = "text/html", VIEW_PAGE
+            elif self.path == "/frame.jpg":
+                try:
+                    mime, data = "image/jpeg", camera("frame", args.camera, args.rotate)
+                except ERRORS as exc:
+                    status, mime, data = 503, "text/plain; charset=utf-8", str(exc).encode()
+            else:
+                self.send_error(404)
+                return
+            self.send_response(status)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+            self.send_header("X-Frame-Options", "DENY")
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_request(self, code="-", size="-"):
+            pass  # Continuous refresh would log every frame.
+
+    with ThreadingHTTPServer(("127.0.0.1", args.listen_port), Preview) as server:
+        print(f"Open http://127.0.0.1:{server.server_port}/", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
 
 
 def ports():
@@ -253,6 +320,8 @@ def main():
     parser.add_argument("--settle", type=seconds, default=0.5, help="Seconds after serial read before camera capture")
     subs = parser.add_subparsers(dest="op", required=True)
     subs.add_parser("devices", help="Discover cameras, camera permission, and USB serial ports")
+    viewer = subs.add_parser("view", help="Watch refreshed camera stills in a browser")
+    viewer.add_argument("--listen-port", type=int, default=8765, help="Loopback HTTP port (default: 8765)")
     rotation = subs.add_parser("rotate", help="Show or save the bench camera orientation")
     rotation.add_argument("turn", nargs="?", choices=["left", "right", *map(str, ROTATIONS)],
                           help="Turn the current image a quarter turn, or set absolute clockwise degrees")
@@ -269,6 +338,11 @@ def main():
     args = parser.parse_args()
     result = {}
     try:
+        if args.op == "view":
+            if not 0 <= args.listen_port <= 65535:
+                parser.error("--listen-port must be between 0 and 65535")
+            view(args)
+            return 0
         if args.op == "rotate":
             angle = saved_rotation() if args.turn is None else set_rotation(args.turn)
             print(json.dumps({"clockwise_degrees": angle}))
