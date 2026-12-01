@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Keep one `agent-eyes session` open across separate shell calls.
+
+  session-call start COMMAND...   launch the session in the background, e.g.
+                                  session-call start ssh -T host "'/path/agent-eyes' session"
+  session-call OP [COMMAND] [--settle S] [--read-time S] [-o PATH]
+                                  send one request (frame, read, send, step), wait for its
+                                  reply, save any frame to PATH, print the reply as JSON
+  session-call stop               end the session and release the serial port
+
+State lives in $AGENT_EYES_SESSION_DIR (default ./.session).
+"""
+import argparse
+import base64
+import json
+import os
+from pathlib import Path
+import shlex
+import signal
+import subprocess
+import sys
+import time
+
+DIR = Path(os.environ.get("AGENT_EYES_SESSION_DIR", ".session"))
+IN, OUT, ERR, PID = (DIR / name for name in ("in.jsonl", "out.jsonl", "err.log", "pid"))
+
+
+def alive():
+    try:
+        os.kill(int(PID.read_text()), 0)
+        return True
+    except (FileNotFoundError, ValueError, ProcessLookupError):
+        return False
+
+
+def start(command):
+    if alive():
+        sys.exit("A session is already running. Run session-call stop first.")
+    DIR.mkdir(parents=True, exist_ok=True)
+    for path in (IN, OUT, ERR):
+        path.write_text("")
+    pipeline = f"tail -f {shlex.quote(str(IN))} | {shlex.join(command)} > {shlex.quote(str(OUT))} 2> {shlex.quote(str(ERR))}"
+    proc = subprocess.Popen(["sh", "-c", pipeline], start_new_session=True)
+    PID.write_text(str(proc.pid))
+    print(json.dumps({"ok": True, "pid": proc.pid, "dir": str(DIR)}))
+
+
+def stop():
+    if alive():
+        os.killpg(int(PID.read_text()), signal.SIGTERM)
+    PID.unlink(missing_ok=True)
+    print(json.dumps({"ok": True}))
+
+
+def call(args):
+    if not alive():
+        sys.exit("No session running. Start one with session-call start COMMAND...")
+    rid = sum(1 for _ in IN.open()) + 1
+    request = {"id": rid, "op": args.op}
+    if args.command is not None:
+        request["command"] = args.command
+    if args.settle is not None:
+        request["settle"] = args.settle
+    if args.read_time is not None:
+        request["read_time"] = args.read_time
+    with IN.open("a") as stream:
+        stream.write(json.dumps(request) + "\n")
+    deadline = time.time() + args.timeout
+    while time.time() < deadline:
+        for line in OUT.open():
+            reply = json.loads(line)
+            if reply.get("id") != rid:
+                continue
+            if "frame" in reply:
+                path = Path(args.output or DIR / f"frame-{rid}.jpg")
+                path.write_bytes(base64.b64decode(reply["frame"]["base64"]))
+                reply["frame"] = str(path)
+            print(json.dumps(reply))
+            sys.exit(0 if reply.get("ok") else 1)
+        if not alive():
+            sys.exit(f"Session ended: {ERR.read_text().strip()}")
+        time.sleep(0.2)
+    sys.exit(f"No reply to request {rid} within {args.timeout} s.")
+
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "start":
+        if len(sys.argv) < 3:
+            sys.exit("Usage: session-call start COMMAND...")
+        return start(sys.argv[2:])
+    if sys.argv[1:] == ["stop"]:
+        return stop()
+    parser = argparse.ArgumentParser(description="Send one request to a running session.")
+    parser.add_argument("op", choices=["frame", "read", "send", "step"])
+    parser.add_argument("command", nargs="?")
+    parser.add_argument("--settle", type=float)
+    parser.add_argument("--read-time", type=float)
+    parser.add_argument("-o", "--output")
+    parser.add_argument("--timeout", type=float, default=60)
+    call(parser.parse_args())
+
+
+if __name__ == "__main__":
+    main()
