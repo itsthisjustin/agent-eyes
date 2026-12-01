@@ -69,6 +69,8 @@ def call(args):
     deadline = time.time() + args.timeout
     while time.time() < deadline:
         for line in OUT.open():
+            if not line.endswith("\n"):
+                break  # the session is still writing this reply
             reply = json.loads(line)
             if reply.get("id") != rid:
                 continue
