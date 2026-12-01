@@ -155,7 +155,7 @@ refresh();
 
 
 def view(args):
-    token = secrets.token_urlsafe(32) if args.tap else None
+    token = secrets.token_urlsafe(32) if args.tap or args.public_tap else None
     page = VIEW_PAGE
     serial_lock = threading.Lock()
     serial_fd = None
@@ -172,9 +172,10 @@ def view(args):
             args.rotate = saved_rotation()
         controls = b"""<style>section{position:fixed;bottom:0;left:0;background:#171717;padding:.5rem}
 button{font:inherit;padding:.3rem}svg{position:fixed;pointer-events:none}</style>"""
-        body = '<body data-camera-key="{}"{}>'.format(
+        body = '<body data-camera-key="{}"{}{}>'.format(
             hashlib.sha256(json.dumps([args.camera,args.rotate]).encode()).hexdigest(),
-            ' data-opencv' if args.opencv else '').encode()
+            ' data-opencv' if args.opencv else '',
+            f' data-tap-token="{token}"' if args.public_tap else '').encode()
         page = page.replace(b'<img alt=', controls + body + b'<img alt=').replace(
             b'</html>', b'<script src="/tap-view.js"></script></body></html>')
         script = (ROOT / "tap-view.js").read_bytes()
@@ -263,7 +264,7 @@ button{font:inherit;padding:.3rem}svg{position:fixed;pointer-events:none}</style
             pass  # Continuous refresh would log every frame.
 
     with serial_context, ThreadingHTTPServer(("127.0.0.1", args.listen_port), Preview) as server:
-        print(f"Open http://127.0.0.1:{server.server_port}/" + ("#" + token if token else ""), flush=True)
+        print(f"Open http://127.0.0.1:{server.server_port}/" + ("#" + token if args.tap else ""), flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:
@@ -447,8 +448,10 @@ def main():
     subs.add_parser("devices", help="Discover cameras, camera permission, and USB serial ports")
     viewer = subs.add_parser("view", help="Watch refreshed camera stills in a browser")
     viewer.add_argument("--listen-port", type=int, default=8765, help="Loopback HTTP port (default: 8765)")
-    viewer.add_argument("--tap", action="store_true", help="Enable calibrated CrossPoint taps via a private control link")
-    viewer.add_argument("--opencv", action="store_true", help="Suggest screen corners with OpenCV (requires --tap)")
+    tap_mode = viewer.add_mutually_exclusive_group()
+    tap_mode.add_argument("--public-tap", action="store_true", help="Allow every viewer to send calibrated CrossPoint taps")
+    tap_mode.add_argument("--tap", action="store_true", help="Enable calibrated CrossPoint taps via a private control link")
+    viewer.add_argument("--opencv", action="store_true", help="Suggest screen corners with OpenCV (requires --tap or --public-tap)")
     rotation = subs.add_parser("rotate", help="Show or save the bench camera orientation")
     rotation.add_argument("turn", nargs="?", choices=["left", "right", *map(str, ROTATIONS)],
                           help="Turn the current image a quarter turn, or set absolute clockwise degrees")
@@ -466,8 +469,8 @@ def main():
     result = {}
     try:
         if args.op == "view":
-            if args.opencv and not args.tap:
-                parser.error("--opencv requires --tap")
+            if args.opencv and not (args.tap or args.public_tap):
+                parser.error("--opencv requires --tap or --public-tap")
             if not 0 <= args.listen_port <= 65535:
                 parser.error("--listen-port must be between 0 and 65535")
             view(args)

@@ -1,5 +1,5 @@
 // Coordinates are fractions of the visible JPEG, excluding the letterbox.
-const token = location.hash.slice(1);
+const token = document.body.dataset.tapToken || location.hash.slice(1);
 if (token) {
   const bar = document.createElement('section');
   bar.innerHTML = '<button id="manual">Set screen</button> <button id="detect">Suggest corners</button> <button id="confirm">Use corners</button> <span role="status"></span>';
