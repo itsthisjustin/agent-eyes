@@ -46,6 +46,22 @@ ssh -t -o ExitOnForwardFailure=yes -L 127.0.0.1:8765:127.0.0.1:8765 "$BENCH_HOST
 
 Open `http://127.0.0.1:8765/` on your computer. Keep the terminal open while watching and press Ctrl-C to stop. If the bench viewer is already running, use `ssh -N -L 127.0.0.1:8765:127.0.0.1:8765 "$BENCH_HOST"` to connect to it. The viewer and agent can request frames from the same warm camera.
 
+## Tap a CrossPoint screen from the camera view
+
+Run `./agent-eyes view --tap` on the bench Mac and open the **full URL printed in the terminal**, including its private `#` fragment. Over SSH, start a separate viewer on a free port:
+
+```sh
+ssh -t -o ExitOnForwardFailure=yes -L 127.0.0.1:8766:127.0.0.1:8766 "$BENCH_HOST" "'$BENCH_CLI' view --tap --listen-port 8766"
+```
+
+1. Select **Set screen**, then click the four corners of the active display in reading order around its perimeter: top left, top right, bottom right, bottom left. Exclude the bezel.
+2. Inspect the outline and select **Use corners**. Click or touch inside it to send one tap. The perspective transform maps the JPEG to CrossPoint's displayed-screen fractions. The firmware receives `CMD:TAP fx fy` and handles its own display rotation.
+3. The viewer reports the command and whether it received `TAP_OK`. Check the live frame for the effect. The browser remembers confirmed corners for that viewer origin, camera selection and rotation. Verify the outline each time you open the control link. Recalibrate after moving the camera or reader.
+
+For automatic corner suggestions, install `opencv-python-headless` in the Python environment running Agent Eyes and add `--opencv` to `view --tap`. **Suggest corners** outlines a candidate quadrilateral. If it selects the bezel, use **Set screen** to mark the active display yourself. Manual calibration uses only the Python standard library.
+
+Plain `view` serves a read-only feed. Each tap-enabled process prints a new control link. Anyone with that full link can tap while it runs. The first tap opens the serial port, and the viewer holds it until exit to avoid resets between taps. Stop the control viewer before starting another serial session or flashing. Select a port with `--port PATH` before `view` if needed.
+
 ## Setup and device selection
 
 [Recommended USB document camera on Amazon](https://link.amazon/B0dZNpG0k)

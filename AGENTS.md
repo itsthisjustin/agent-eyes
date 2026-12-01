@@ -43,4 +43,4 @@ Each shell call an agent makes is separate, so nothing holds `session` open betw
 
 Each call prints the reply as one JSON line, with `frame` replaced by the saved path. State lives in `$AGENT_EYES_SESSION_DIR` (default `./.session`). In zsh, quote each command as one argument: an unsplit variable silently sends the wrong text.
 
-To aim taps, use a framebuffer capture from the firmware if it has one, not the camera photo. The photo's perspective and bezel make screen fractions drift by several percent.
+For CrossPoint taps, use the firmware framebuffer or the calibrated camera viewer (`view --tap`). Raw camera fractions include the bezel and perspective distortion.
