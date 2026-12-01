@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleExecutable</key><string>AgentEyesCamera</string>
+<key>CFBundleIdentifier</key><string>local.agent-eyes.camera</string>
+<key>CFBundleName</key><string>Agent Eyes Camera</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>LSUIElement</key><true/>
+<key>NSCameraUsageDescription</key><string>Capture the connected document camera for hardware test feedback.</string>
+</dict></plist>

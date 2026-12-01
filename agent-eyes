@@ -1,0 +1,287 @@
+#!/usr/bin/env python3
+"""Capture optical feedback and drive a USB serial device from a local or SSH shell."""
+import argparse
+import base64
+import contextlib
+import fcntl
+import json
+import math
+import os
+from pathlib import Path
+import select
+import stat
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+import tty
+
+ROOT = Path(__file__).resolve().parent
+BUILD = ROOT / ".build"
+APP = BUILD / "Agent Eyes Camera.app"
+MAX_REPLY = 2 * 1024 * 1024
+ROTATIONS = (0, 90, 180, 270)
+ROTATION_FILE = Path.home() / "Library/Application Support/Agent Eyes/rotation"
+
+
+class HarnessError(Exception):
+    pass
+
+
+def saved_rotation():
+    try:
+        value = ROTATION_FILE.read_text().strip()
+    except FileNotFoundError:
+        return 270
+    if value not in {str(angle) for angle in ROTATIONS}:
+        raise HarnessError("Invalid saved rotation. Run rotate 0, 90, 180, or 270 to set it.")
+    return int(value)
+
+
+def set_rotation(turn):
+    ROTATION_FILE.parent.mkdir(parents=True, exist_ok=True)
+    with ROTATION_FILE.with_suffix(".lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if turn in ("left", "right"):
+            delta = 90 if turn == "right" else -90
+            angle = (saved_rotation() + delta) % 360
+        else:
+            angle = int(turn)
+        write_atomic(ROTATION_FILE, f"{angle}\n".encode())
+        return angle
+
+
+def camera(operation, selector=None, rotate=None):
+    BUILD.mkdir(exist_ok=True)
+    with (BUILD / "camera.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise HarnessError("Camera is busy with another harness request.")
+        subprocess.run([ROOT / "camera/build"], check=True, stdout=sys.stderr)
+        with tempfile.TemporaryDirectory(prefix="agent-eyes-") as tmp:
+            args = ["/usr/bin/open", "-g", "-n", "-W", "-a", APP, "--args", operation, tmp]
+            if operation == "frame":
+                args.append(str(saved_rotation() if rotate is None else rotate))
+            if selector is not None:
+                args.append(selector)
+            subprocess.run(args, check=True, timeout=110, stdout=sys.stderr)
+            directory = Path(tmp)
+            if (directory / "error").exists():
+                raise HarnessError((directory / "error").read_text())
+            result = directory / ("frame.jpg" if operation == "frame" else "result.json")
+            if not result.exists():
+                raise HarnessError("Camera helper exited without a result. Check the Mac desktop session.")
+            if operation == "frame":
+                return result.read_bytes()
+            return json.loads(result.read_text())
+
+
+def ports():
+    return sorted(str(p) for p in Path("/dev").glob("cu.*")
+                  if p.name.startswith(("cu.usb", "cu.wchusb", "cu.SLAB_USB")))
+
+
+def select_port(explicit):
+    if explicit:
+        return explicit
+    found = ports()
+    if len(found) != 1:
+        raise HarnessError(f"Found {len(found)} USB serial ports. Run devices and choose --port PATH.")
+    return found[0]
+
+
+@contextlib.contextmanager
+def serial_port(path, baud):
+    speed = getattr(termios, "B" + str(baud), None)
+    if not speed or baud <= 0:
+        raise HarnessError(f"Unsupported serial baud rate: {baud}")
+    if not stat.S_ISCHR(os.stat(path).st_mode):
+        raise HarnessError(f"Expected a serial character device at {path}")
+    fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise HarnessError(f"Another harness owns {path}")
+        original = termios.tcgetattr(fd)
+        try:
+            tty.setraw(fd, termios.TCSANOW)
+            attrs = termios.tcgetattr(fd)
+            attrs[2] |= termios.CLOCAL | termios.CREAD
+            attrs[2] &= ~(getattr(termios, "CRTSCTS", 0) | termios.CSTOPB)
+            attrs[4] = attrs[5] = speed
+            termios.tcsetattr(fd, termios.TCSANOW, attrs)
+            yield fd
+        finally:
+            try:
+                termios.tcsetattr(fd, termios.TCSANOW, original)
+            except termios.error:
+                pass  # A disconnected board can no longer restore its terminal settings.
+    finally:
+        os.close(fd)
+
+
+def seconds(value):
+    value = float(value)
+    if not math.isfinite(value) or not 0 <= value <= 60:
+        raise ValueError("Duration must be between 0 and 60 seconds")
+    return value
+
+
+def receive(fd, duration):
+    deadline = time.monotonic() + duration
+    data = bytearray()
+    while time.monotonic() < deadline:
+        if not select.select([fd], [], [], max(0, deadline - time.monotonic()))[0]:
+            break
+        try:
+            chunk = os.read(fd, 65536)
+        except BlockingIOError:
+            continue
+        if not chunk:
+            raise HarnessError("Serial device disconnected during read.")
+        data.extend(chunk)
+        if len(data) > MAX_REPLY:
+            raise HarnessError("Serial read exceeded 2 MiB. Choose a shorter --read-time.")
+    try:
+        return {"bytes": len(data), "text": data.decode("utf-8")}
+    except UnicodeDecodeError:
+        return {"bytes": len(data), "base64": base64.b64encode(data).decode("ascii")}
+
+
+def send(fd, command, ending):
+    if not isinstance(command, str) or not command or any(c in command for c in "\r\n"):
+        raise HarnessError("Supply one nonempty command without CR or LF.")
+    payload = memoryview((command + {"lf": "\n", "crlf": "\r\n", "cr": "\r", "none": ""}[ending]).encode())
+    # Exclude queued boot messages and replies from the previous command.
+    termios.tcflush(fd, termios.TCIFLUSH)
+    deadline = time.monotonic() + 3
+    while payload:
+        if not select.select([], [fd], [], max(0, deadline - time.monotonic()))[1]:
+            raise HarnessError("Serial write timed out. The device may have received part of the command.")
+        try:
+            count = os.write(fd, payload)
+        except BlockingIOError:
+            if time.monotonic() < deadline:
+                continue
+            raise HarnessError("Serial write timed out.")
+        if not count:
+            raise HarnessError("Serial device stopped accepting bytes.")
+        payload = payload[count:]
+
+
+def execute(op, fd, args, request, result):
+    if op not in ("frame", "send", "read", "step"):
+        raise HarnessError("Expected op frame, read, send, or step.")
+    read_time = seconds(request.get("read_time", args.read_time))
+    settle = seconds(request.get("settle", args.settle))
+    if op in ("step", "send"):
+        send(fd, request.get("command"), args.eol)
+        result["sent"] = True
+    if op in ("step", "send", "read"):
+        result["serial"] = receive(fd, read_time)
+    if op == "step":
+        time.sleep(settle)
+    if op in ("step", "frame"):
+        return camera("frame", args.camera, args.rotate)
+    return None
+
+
+ERRORS = (HarnessError, OSError, termios.error, ValueError, subprocess.SubprocessError)
+
+
+def run_session(fd, args):
+    for line in sys.stdin:
+        result = {}
+        try:
+            request = json.loads(line)
+            if not isinstance(request, dict):
+                raise HarnessError("Expected a JSON object.")
+            if "id" in request:
+                result["id"] = request["id"]
+            frame = execute(request.get("op"), fd, args, request, result)
+            if frame is not None:
+                result["frame"] = {"mime": "image/jpeg", "base64": base64.b64encode(frame).decode("ascii")}
+            result["ok"] = True
+        except ERRORS + (TypeError,) as exc:
+            result.update(ok=False, error=str(exc))
+        print(json.dumps(result), flush=True)
+
+
+def write_atomic(dest, data):
+    with tempfile.NamedTemporaryFile(dir=dest.parent, delete=False) as output:
+        try:
+            output.write(data)
+            output.close()
+            os.replace(output.name, dest)
+        finally:
+            Path(output.name).unlink(missing_ok=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--camera", default=os.getenv("AGENT_EYES_CAMERA"), help="Exact camera name or ID")
+    parser.add_argument("--rotate", choices=ROTATIONS, type=int,
+                        help="Override the saved clockwise rotation for this invocation")
+    parser.add_argument("--port", default=os.getenv("AGENT_EYES_PORT"), help="Serial device path")
+    parser.add_argument("--baud", type=int, default=115200)
+    parser.add_argument("--eol", choices=("lf", "crlf", "cr", "none"), default="lf")
+    parser.add_argument("--read-time", type=seconds, default=0.5, help="Serial receive window in seconds")
+    parser.add_argument("--settle", type=seconds, default=0.5, help="Seconds after serial read before camera capture")
+    subs = parser.add_subparsers(dest="op", required=True)
+    subs.add_parser("devices", help="Discover cameras, camera permission, and USB serial ports")
+    rotation = subs.add_parser("rotate", help="Show or save the bench camera orientation")
+    rotation.add_argument("turn", nargs="?", choices=["left", "right", *map(str, ROTATIONS)],
+                          help="Turn the current image a quarter turn, or set absolute clockwise degrees")
+    subs.add_parser("authorize", help="Request Camera access on the Mac desktop")
+    subs.add_parser("session", help="Hold serial open and serve one JSON request per line until EOF")
+    subs.add_parser("read", help="Collect serial bytes without sending a command")
+    for op, help_text in (("frame", "Capture a JPEG"), ("send", "Send one firmware command"),
+                          ("step", "Send one command, read, settle, and capture a JPEG")):
+        sub = subs.add_parser(op, help=help_text)
+        if op in ("send", "step"):
+            sub.add_argument("command")
+        if op in ("frame", "step"):
+            sub.add_argument("-o", "--output", help="Local JPEG path (default: binary stdout)")
+    args = parser.parse_args()
+    result = {}
+    try:
+        if args.op == "rotate":
+            angle = saved_rotation() if args.turn is None else set_rotation(args.turn)
+            print(json.dumps({"clockwise_degrees": angle}))
+            return 0
+        if args.op == "devices":
+            print(json.dumps(dict(camera("devices"), ports=ports())))
+            return 0
+        if args.op == "authorize":
+            camera("authorize")
+            print(json.dumps({"camera_permission": "authorized"}))
+            return 0
+        if args.op in ("frame", "step") and not args.output and sys.stdout.isatty():
+            raise HarnessError("Use -o PATH or redirect JPEG stdout.")
+        context = contextlib.nullcontext() if args.op == "frame" else serial_port(select_port(args.port), args.baud)
+        with context as fd:
+            if args.op == "session":
+                run_session(fd, args)
+                return 0
+            frame = execute(args.op, fd, args, vars(args), result)
+            if frame is not None:
+                if args.output:
+                    write_atomic(Path(args.output), frame)
+                else:
+                    sys.stdout.buffer.write(frame)
+                if args.op == "step":
+                    print(json.dumps(result), file=sys.stderr)
+            else:
+                print(json.dumps(result))
+        return 0
+    except ERRORS as exc:
+        result.update(ok=False, error=str(exc))
+        print(json.dumps(result), file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

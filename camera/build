@@ -1,0 +1,11 @@
+#!/bin/sh
+set -eu
+cd "$(dirname "$0")"
+app="../.build/Agent Eyes Camera.app"
+if [ -x "$app/Contents/MacOS/AgentEyesCamera" ] && [ "$app/Contents/MacOS/AgentEyesCamera" -nt main.swift ] && [ "$app/Contents/Info.plist" -nt Info.plist ] && [ "$app/Contents/_CodeSignature/CodeResources" -nt entitlements.plist ]; then
+    exit 0
+fi
+mkdir -p "$app/Contents/MacOS"
+xcrun swiftc -O main.swift -o "$app/Contents/MacOS/AgentEyesCamera"
+cp Info.plist "$app/Contents/Info.plist"
+/usr/bin/codesign --force --sign - --entitlements entitlements.plist "$app"

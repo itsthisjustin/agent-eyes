@@ -1,0 +1,79 @@
+import base64
+from contextlib import redirect_stdout
+import io
+import json
+import os
+from pathlib import Path
+import pty
+import runpy
+import select
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+CLI = Path(__file__).resolve().parents[1] / "agent-eyes"
+
+
+class RotationTest(unittest.TestCase):
+    def test_persistent_quarter_turns_and_absolute_angle(self):
+        with tempfile.TemporaryDirectory() as folder:
+            def rotate(*turn):
+                main = runpy.run_path(str(CLI))["main"]
+                prefs = {"ROTATION_FILE": Path(folder) / "prefs" / "rotation"}
+                output = io.StringIO()
+                with patch.dict(main.__globals__, prefs), patch.object(sys, "argv", [str(CLI), "rotate", *turn]):
+                    with redirect_stdout(output):
+                        self.assertEqual(main(), 0)
+                return json.loads(output.getvalue())["clockwise_degrees"]
+
+            self.assertEqual(rotate(), 270)
+            self.assertEqual(rotate("right"), 0)
+            self.assertEqual(rotate(), 0)
+            self.assertEqual(rotate("left"), 270)
+            self.assertEqual(rotate("180"), 180)
+            self.assertEqual(rotate("left"), 90)
+
+
+class AgentSessionTest(unittest.TestCase):
+    def test_command_reply_lock_and_error_recovery(self):
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        args = [CLI, "--port", os.ttyname(slave), "--read-time", "0.3", "--eol", "crlf"]
+        with subprocess.Popen(args + ["session"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              text=True) as session:
+            try:
+                session.stdin.write('{"id":1,"op":"send","command":"NEXT"}\n')
+                session.stdin.flush()
+                self.assertTrue(select.select([master], [], [], 3)[0])
+                self.assertEqual(os.read(master, 100), b"NEXT\r\n")
+                os.write(master, b"\xffOK")
+                response = json.loads(session.stdout.readline())
+                self.assertTrue(response["sent"] and response["ok"])
+                self.assertEqual(response["id"], 1)
+                self.assertEqual(base64.b64decode(response["serial"]["base64"]), b"\xffOK")
+
+                other = subprocess.run(args + ["read"], capture_output=True, timeout=3)
+                self.assertNotEqual(other.returncode, 0)
+                self.assertIn("owns", json.loads(other.stderr)["error"])
+
+                session.stdin.write('not-json\n{"id":2,"op":"read","read_time":0}\n')
+                session.stdin.flush()
+                self.assertFalse(json.loads(session.stdout.readline())["ok"])
+                self.assertEqual(json.loads(session.stdout.readline()),
+                                 {"id": 2, "ok": True, "serial": {"bytes": 0, "text": ""}})
+            finally:
+                session.stdin.close()
+                session.wait(timeout=3)
+
+    def test_invalid_port_is_a_machine_readable_error(self):
+        run = subprocess.run([CLI, "--port", __file__, "send", "TEST"], capture_output=True)
+        self.assertNotEqual(run.returncode, 0)
+        self.assertEqual(run.stdout, b"")
+        self.assertFalse(json.loads(run.stderr)["ok"])
+
+
+if __name__ == "__main__":
+    unittest.main()
