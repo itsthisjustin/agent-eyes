@@ -126,12 +126,14 @@ def camera(operation, selector=None, rotate=None):
 VIEW_PAGE = b"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1"><title>Agent Eyes camera</title>
 <style>body{margin:0;background:#171717;color:white;font:1rem system-ui}
-img{display:block;width:100%;height:100vh;object-fit:contain}
+canvas{display:block;width:100%;height:100vh;object-fit:contain}
 output{position:fixed;top:1rem;left:1rem;background:#171717;padding:.4rem}
 output:empty{display:none}</style>
-<img alt="Bench camera"><output aria-live="polite">Connecting to camera...</output>
+<canvas width="0" height="0" role="img" aria-label="Bench camera"></canvas><output aria-live="polite">Connecting to camera...</output>
 <script>
-const camera = document.querySelector('img'), status = document.querySelector('output');
+const camera = document.querySelector('canvas'), status = document.querySelector('output');
+const context = camera.getContext('2d');
+const frame = new Image();
 async function refresh() {
   let url;
   let delay = 0;
@@ -139,8 +141,15 @@ async function refresh() {
     const reply = await fetch('/frame.jpg');
     if (!reply.ok) throw new Error(await reply.text());
     url = URL.createObjectURL(await reply.blob());
-    camera.src = url;
-    await camera.decode();
+    frame.src = url;
+    await frame.decode();
+    const resized = camera.width !== frame.naturalWidth || camera.height !== frame.naturalHeight;
+    if (resized) {
+      camera.width = frame.naturalWidth;
+      camera.height = frame.naturalHeight;
+    }
+    context.drawImage(frame, 0, 0);
+    if (resized) camera.dispatchEvent(new Event('framesize'));
     status.textContent = '';
   } catch (error) {
     delay = 1000;
@@ -176,7 +185,7 @@ button{font:inherit;padding:.3rem}svg{position:fixed;pointer-events:none}</style
             hashlib.sha256(json.dumps([args.camera,args.rotate]).encode()).hexdigest(),
             ' data-opencv' if args.opencv else '',
             f' data-tap-token="{token}"' if args.public_tap else '').encode()
-        page = page.replace(b'<img alt=', controls + body + b'<img alt=').replace(
+        page = page.replace(b'<canvas ', controls + body + b'<canvas ').replace(
             b'</html>', b'<script src="/tap-view.js"></script></body></html>')
         script = (ROOT / "tap-view.js").read_bytes()
 

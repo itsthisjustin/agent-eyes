@@ -19,7 +19,7 @@ if (token) {
     return {left:r.left+(r.width-width)/2, top:r.top+(r.height-height)/2, width, height};
   }
   function draw() {
-    if (camera.naturalWidth) aspect = camera.naturalWidth / camera.naturalHeight;
+    if (camera.height) aspect = camera.width / camera.height;
     if (!aspect) return;
     const box = bounds();
     for (const [key, value] of Object.entries(box)) overlay.style[key] = value + 'px';
@@ -86,7 +86,7 @@ if (token) {
     finally { busy = false; }
   };
   window.addEventListener('resize', draw);
-  camera.addEventListener('load', draw);
+  camera.addEventListener('framesize', draw);
   reset();
   try {
     const saved = JSON.parse(localStorage.getItem(key));
