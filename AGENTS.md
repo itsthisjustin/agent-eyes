@@ -29,3 +29,18 @@ Use the command and expected result from the user's test case or the installed f
 Give slow displays time to refresh with `--settle 2` before `step`. Open the new JPEG, compare it with the expected result, and report what you saw with the frame path. If a step fails after sending, capture a fresh frame before deciding whether to repeat it.
 
 For a series of actions or dynamically generated commands over SSH, use `session` to keep the port open. Send one JSON object per line, inspect each reply, and choose the next action from the feedback. For example, `{"id":1,"op":"frame"}` returns a JPEG in `frame.base64`. See the [README](README.md#serial-and-session-interface) for the protocol and a decoding example.
+
+## Keep the serial port open across tool calls
+
+Each shell call an agent makes is separate, so nothing holds `session` open between them, and reopening the port can reset the device. `session-call` keeps one session running in the background and sends it one request per call.
+
+```sh
+./session-call start ssh -T "$BENCH_HOST" "'$BENCH_CLI' session"
+./session-call step "${FIRMWARE_COMMAND:?}" --settle 2 --read-time 2 -o after.jpg
+./session-call frame -o now.jpg
+./session-call stop    # release the port before flashing
+```
+
+Each call prints the reply as one JSON line, with `frame` replaced by the saved path. State lives in `$AGENT_EYES_SESSION_DIR` (default `./.session`). In zsh, quote each command as one argument: an unsplit variable silently sends the wrong text.
+
+To aim taps, use a framebuffer capture from the firmware if it has one, not the camera photo. The photo's perspective and bezel make screen fractions drift by several percent.
