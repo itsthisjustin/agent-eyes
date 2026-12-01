@@ -36,6 +36,8 @@ Check the exit status before opening the local JPEG. To write a file on the hard
 
 ## Setup and device selection
 
+[Recommended USB document camera on Amazon](https://link.amazon/B0dZNpG0k)
+
 The host requires macOS 14 or later, Python 3.9+, and Xcode Command Line Tools with a macOS 14+ SDK. The harness uses the Python standard library and builds a small Swift AVFoundation app into `.build/` on its first camera operation. Camera operations launch it in the logged-in Mac user's desktop session. The SSH client only needs an SSH connection.
 
 1. Plug in and power the devices. Run `./agent-eyes devices` for camera names/IDs, Camera authorization status and candidate USB callout ports.
