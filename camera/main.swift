@@ -34,25 +34,47 @@ let directory = URL(fileURLWithPath: args[1], isDirectory: true)
 }
 
 final class Frames: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
-    let orientation: CGImagePropertyOrientation
+    let context = CIContext()
+    var watchdog: DispatchSourceTimer?
     var firstFrame: CMTime?
-
-    init(clockwiseDegrees: String) {
-        orientation = ["0": .up, "90": .right, "180": .down, "270": .left][clockwiseDegrees] ?? .up
-    }
+    var pendingRequest = ""
+    var lastRequest = ""
+    var lastActivity = ProcessInfo.processInfo.systemUptime
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
+        watchdog?.schedule(deadline: .now() + 12)
         let timestamp = CMSampleBufferGetPresentationTimeStamp(sample)
         if firstFrame == nil { firstFrame = timestamp }
         guard let firstFrame, (timestamp - firstFrame).seconds >= 0.5,
               let buffer = CMSampleBufferGetImageBuffer(sample) else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let request = (try? String(contentsOf: directory.appendingPathComponent("request"),
+                                   encoding: .utf8)) ?? ""
+        guard !request.isEmpty, request != lastRequest else {
+            if now - lastActivity >= 15 { exit(0) }
+            return
+        }
+        // Use a sample delivered after the request was observed, including after a firmware step.
+        if pendingRequest != request {
+            pendingRequest = request
+            return
+        }
+        lastRequest = request
+        lastActivity = now
+        let parts = request.split(separator: " ")
+        guard parts.count == 2 else { fail("Malformed frame request.") }
+        let orientation: CGImagePropertyOrientation = ["90": .right, "180": .down,
+                                                       "270": .left][String(parts[1])] ?? .up
         let image = CIImage(cvPixelBuffer: buffer).oriented(orientation)
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
-        guard let jpeg = CIContext().jpegRepresentation(of: image, colorSpace: colorSpace,
+        guard let jpeg = context.jpegRepresentation(of: image, colorSpace: colorSpace,
               options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.9])
         else { fail("Could not encode camera frame.") }
-        finish(jpeg, "frame.jpg")
+        do {
+            try (Data(parts[0].utf8) + jpeg).write(to: directory.appendingPathComponent("frame.jpg"),
+                                                  options: .atomic)
+        } catch { fail(error.localizedDescription) }
     }
 }
 
@@ -62,6 +84,11 @@ func run() {
                                      "camera_permission": permission()]
         do { finish(try JSONSerialization.data(withJSONObject: result), "result.json") }
         catch { fail(error.localizedDescription) }
+    }
+    if operation == "capture" {
+        let fd = open(directory.appendingPathComponent("worker.lock").path, O_RDWR)
+        guard fd >= 0 else { fail("Cannot open camera worker lock.") }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { exit(0) }
     }
     if permission() == "not_determined" {
         let done = DispatchSemaphore(value: 0)
@@ -74,9 +101,9 @@ func run() {
         fail("Allow Agent Eyes Camera in System Settings > Privacy & Security > Camera.")
     }
     if operation == "authorize" { finish(Data("true".utf8), "result.json") }
-    guard operation == "frame", args.count >= 3 else { fail("Unknown camera operation.") }
+    guard operation == "capture" else { fail("Unknown camera operation.") }
     let devices = cameras()
-    let matches = args.count == 4 ? devices.filter { $0.uniqueID == args[3] || $0.localizedName == args[3] } : devices
+    let matches = args.count == 3 ? devices.filter { $0.uniqueID == args[2] || $0.localizedName == args[2] } : devices
     guard matches.count == 1, let camera = matches.first else {
         fail("Expected one matching camera, found \(matches.count). Run devices and choose --camera ID.")
     }
@@ -88,7 +115,7 @@ func run() {
         session.addInput(input)
     } catch { fail(error.localizedDescription) }
     if session.canSetSessionPreset(.hd1920x1080) { session.sessionPreset = .hd1920x1080 }
-    let frames = Frames(clockwiseDegrees: args[2])
+    let frames = Frames()
     let output = AVCaptureVideoDataOutput()
     output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
     output.alwaysDiscardsLateVideoFrames = true
@@ -96,9 +123,13 @@ func run() {
     guard session.canAddOutput(output) else { fail("Cannot attach video output.") }
     session.addOutput(output)
     withExtendedLifetime((session, frames)) {
-        DispatchQueue.global().asyncAfter(deadline: .now() + 12) {
+        let watchdog = DispatchSource.makeTimerSource()
+        watchdog.schedule(deadline: .now() + 12)
+        watchdog.setEventHandler {
             fail("Camera produced no frames in 12 seconds. Check the connection and other camera users.")
         }
+        frames.watchdog = watchdog
+        watchdog.resume()
         session.startRunning()
         DispatchSemaphore(value: 0).wait()
     }

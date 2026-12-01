@@ -36,7 +36,7 @@ Check the exit status before opening the local JPEG. To write a file on the hard
 
 ## Watch the camera in a browser
 
-On the bench Mac, run `./agent-eyes view` and open `http://127.0.0.1:8765/`. The page takes a fresh still, displays it, then waits one second before requesting another. Capture time adds to the refresh interval. The viewer uses the saved rotation and opens only the camera. To select a camera, run `./agent-eyes --camera "CAMERA NAME" view`.
+On the bench Mac, run `./agent-eyes view` and open `http://127.0.0.1:8765/`. The page takes a fresh still, displays it, then immediately requests the next one. The viewer uses the saved rotation and opens only the camera. To select a camera, run `./agent-eyes --camera "CAMERA NAME" view`.
 
 From another computer, use the same `BENCH_HOST` and `BENCH_CLI` as above. This starts the viewer and forwards its loopback port in one SSH connection.
 
@@ -44,7 +44,7 @@ From another computer, use the same `BENCH_HOST` and `BENCH_CLI` as above. This 
 ssh -t -o ExitOnForwardFailure=yes -L 127.0.0.1:8765:127.0.0.1:8765 "$BENCH_HOST" "'$BENCH_CLI' view"
 ```
 
-Open `http://127.0.0.1:8765/` on your computer. Keep the terminal open while watching and press Ctrl-C to stop. If the bench viewer is already running, use `ssh -N -L 127.0.0.1:8765:127.0.0.1:8765 "$BENCH_HOST"` to connect to it. Close the viewer tab before an agent test that needs uninterrupted camera access.
+Open `http://127.0.0.1:8765/` on your computer. Keep the terminal open while watching and press Ctrl-C to stop. If the bench viewer is already running, use `ssh -N -L 127.0.0.1:8765:127.0.0.1:8765 "$BENCH_HOST"` to connect to it. The viewer and agent can request frames from the same warm camera.
 
 ## Setup and device selection
 
@@ -67,7 +67,7 @@ If the photo is sideways, turn the image and check a fresh frame.
 
 Use `rotate left` for a counterclockwise turn. Run `rotate` alone to see the current angle, or set an absolute angle with `rotate 0`, `90`, `180`, or `270`. Over SSH, use `ssh -T "$BENCH_HOST" "'$BENCH_CLI' rotate left"`.
 
-The setting applies to all cameras for that Mac account and takes effect on the next optical frame, including in an open session. It is saved in `~/Library/Application Support/Agent Eyes/rotation`. Captures prefer 1920×1080 and allow half a second for exposure to settle. To try a single capture at native orientation, use `./agent-eyes --rotate 0 frame -o preview.jpg`.
+The setting applies to all cameras for that Mac account and takes effect on the next optical frame, including in an open session. It is saved in `~/Library/Application Support/Agent Eyes/rotation`. Captures prefer 1920×1080. The first request starts the camera and allows half a second for exposure to settle. The helper stays warm for 15 seconds after each capture, including standalone frames, firmware steps, session requests and browser previews. Each request gets a new sample. To try a single capture at native orientation, use `./agent-eyes --rotate 0 frame -o preview.jpg`.
 
 ## Serial and session interface
 

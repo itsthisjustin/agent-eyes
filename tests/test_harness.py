@@ -1,4 +1,7 @@
 import base64
+import threading
+import time
+import fcntl
 from contextlib import redirect_stdout
 import io
 import json
@@ -16,6 +19,42 @@ from urllib.error import HTTPError
 from unittest.mock import patch
 
 CLI = Path(__file__).resolve().parents[1] / "agent-eyes"
+
+
+class WarmFrameTest(unittest.TestCase):
+    def test_two_requests_share_worker_and_get_distinct_frames(self):
+        capture = runpy.run_path(str(CLI))["warm_frame"]
+        with tempfile.TemporaryDirectory() as tmp:
+            def serve(folder):
+                with (folder / "worker.lock").open("a") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX)
+                    previous = None
+                    for _ in range(2):
+                        deadline = time.monotonic() + 3
+                        while time.monotonic() < deadline:
+                            try:
+                                token, angle = (folder / "request").read_bytes().split()
+                            except FileNotFoundError:
+                                continue
+                            if token != previous:
+                                break
+                            time.sleep(0.005)
+                        else:
+                            return
+                        capture.__globals__["write_atomic"](folder / "frame.jpg", token + angle)
+                        previous = token
+
+            workers = []
+            def launch(command, **kwargs):
+                worker = threading.Thread(target=serve, args=(command[-2],))
+                workers.append(worker)
+                worker.start()
+
+            with patch.dict(capture.__globals__, BUILD=Path(tmp)), patch.object(subprocess, "run", launch):
+                self.assertEqual(capture("bench", 90), b"90")
+                self.assertEqual(capture("bench", 180), b"180")
+                self.assertEqual(len(workers), 1)
+                workers[0].join(3)
 
 
 class ViewerTest(unittest.TestCase):

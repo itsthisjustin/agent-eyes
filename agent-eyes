@@ -5,6 +5,7 @@ import base64
 import contextlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import fcntl
+import hashlib
 import json
 import math
 import os
@@ -17,6 +18,7 @@ import tempfile
 import termios
 import time
 import tty
+import uuid
 
 ROOT = Path(__file__).resolve().parent
 BUILD = ROOT / ".build"
@@ -53,29 +55,69 @@ def set_rotation(turn):
         return angle
 
 
+def warm_frame(selector, rotate):
+    # The helper owns worker.lock while warming up and between requests.
+    key = hashlib.sha256(json.dumps(selector).encode()).hexdigest()[:24]
+    directory = BUILD / ("capture-" + key)
+    directory.mkdir(mode=0o700, exist_ok=True)
+    request = directory / "request"
+    error = directory / "error"
+    token = uuid.uuid4().hex
+    result = directory / "frame.jpg"
+    angle = saved_rotation() if rotate is None else rotate
+    result.unlink(missing_ok=True)
+    error.unlink(missing_ok=True)
+    write_atomic(request, f"{token} {angle}".encode())
+    try:
+        deadline = time.monotonic() + 110
+        next_check = 0
+        with (directory / "worker.lock").open("a") as lock:
+            while time.monotonic() < deadline:
+                if error.exists():
+                    raise HarnessError(error.read_text())
+                if result.exists():
+                    # Ignore a late reply to an interrupted request.
+                    payload = result.read_bytes()
+                    if payload.startswith(token.encode()):
+                        return payload[len(token):]
+                now = time.monotonic()
+                if now >= next_check:
+                    try:
+                        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    except BlockingIOError:
+                        pass
+                    else:
+                        fcntl.flock(lock, fcntl.LOCK_UN)
+                        launch = ["/usr/bin/open", "-g", "-n", "-a", APP, "--args", "capture", directory]
+                        if selector is not None:
+                            launch.append(selector)
+                        subprocess.run(launch, check=True, stdout=sys.stderr, timeout=10)
+                    next_check = now + 1
+                time.sleep(0.005)
+        raise HarnessError("Timed out waiting for a fresh camera frame.")
+    finally:
+        request.unlink(missing_ok=True)
+        result.unlink(missing_ok=True)
+
+
 def camera(operation, selector=None, rotate=None):
     BUILD.mkdir(exist_ok=True)
     with (BUILD / "camera.lock").open("a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            raise HarnessError("Camera is busy with another harness request.")
+        fcntl.flock(lock, fcntl.LOCK_EX)
         subprocess.run([ROOT / "camera/build"], check=True, stdout=sys.stderr)
+        if operation == "frame":
+            return warm_frame(selector, rotate)
         with tempfile.TemporaryDirectory(prefix="agent-eyes-") as tmp:
             args = ["/usr/bin/open", "-g", "-n", "-W", "-a", APP, "--args", operation, tmp]
-            if operation == "frame":
-                args.append(str(saved_rotation() if rotate is None else rotate))
             if selector is not None:
                 args.append(selector)
             subprocess.run(args, check=True, timeout=110, stdout=sys.stderr)
             directory = Path(tmp)
             if (directory / "error").exists():
                 raise HarnessError((directory / "error").read_text())
-            result = directory / ("frame.jpg" if operation == "frame" else "result.json")
+            result = directory / "result.json"
             if not result.exists():
                 raise HarnessError("Camera helper exited without a result. Check the Mac desktop session.")
-            if operation == "frame":
-                return result.read_bytes()
             return json.loads(result.read_text())
 
 
@@ -90,6 +132,7 @@ output:empty{display:none}</style>
 const camera = document.querySelector('img'), status = document.querySelector('output');
 async function refresh() {
   let url;
+  let delay = 0;
   try {
     const reply = await fetch('/frame.jpg');
     if (!reply.ok) throw new Error(await reply.text());
@@ -98,10 +141,11 @@ async function refresh() {
     await camera.decode();
     status.textContent = '';
   } catch (error) {
+    delay = 1000;
     status.textContent = 'Preview paused. ' + error.message + ' Retrying...';
   } finally {
     if (url) URL.revokeObjectURL(url);
-    setTimeout(refresh, 1000);
+    setTimeout(refresh, delay);
   }
 }
 refresh();
