@@ -59,7 +59,7 @@ The setting applies to all cameras for that Mac account and takes effect on the 
 
 ## Serial and session interface
 
-The serial defaults are 115200 baud, 8N1, LF termination and a 0.5-second receive window. Use `--baud`, `--eol lf|crlf|cr|none` and `--read-time SECONDS` before the subcommand to override them. Each write sends one UTF-8 command followed by the selected terminator. The harness discards already-queued input immediately before sending. Incoming bytes during the receive window may include asynchronous firmware logs.
+The serial defaults are 115200 baud, 8N1, LF termination and a 0.5-second receive window. Use `--baud`, `--eol lf|crlf|cr|none` and `--read-time SECONDS` before the subcommand to override them. Each write sends one UTF-8 command followed by the selected terminator. Input already queued before a write, such as firmware logs since the last call, is returned separately in `serial_before`, so `serial` holds only what arrived after the command. Incoming bytes during the receive window may include asynchronous firmware logs.
 
 | Command | Result |
 | --- | --- |

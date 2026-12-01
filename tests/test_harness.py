@@ -68,6 +68,30 @@ class AgentSessionTest(unittest.TestCase):
                 session.stdin.close()
                 session.wait(timeout=3)
 
+    def test_output_between_calls_is_returned_not_dropped(self):
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        args = [CLI, "--port", os.ttyname(slave), "--read-time", "0.3"]
+        with subprocess.Popen(args + ["session"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              text=True) as session:
+            try:
+                session.stdin.write('{"id":1,"op":"read","read_time":0}\n')
+                session.stdin.flush()
+                json.loads(session.stdout.readline())
+                os.write(master, b"log between calls\n")
+                session.stdin.write('{"id":2,"op":"send","command":"GO"}\n')
+                session.stdin.flush()
+                self.assertTrue(select.select([master], [], [], 3)[0])
+                self.assertEqual(os.read(master, 100), b"GO\n")
+                os.write(master, b"REPLY")
+                response = json.loads(session.stdout.readline())
+                self.assertEqual(response["serial_before"]["text"], "log between calls\n")
+                self.assertEqual(response["serial"]["text"], "REPLY")
+            finally:
+                session.stdin.close()
+                session.wait(timeout=3)
+
     def test_invalid_port_is_a_machine_readable_error(self):
         run = subprocess.run([CLI, "--port", __file__, "send", "TEST"], capture_output=True)
         self.assertNotEqual(run.returncode, 0)

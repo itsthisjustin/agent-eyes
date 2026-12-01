@@ -145,18 +145,35 @@ def receive(fd, duration):
         data.extend(chunk)
         if len(data) > MAX_REPLY:
             raise HarnessError("Serial read exceeded 2 MiB. Choose a shorter --read-time.")
+    return encode(data)
+
+
+def encode(data):
     try:
         return {"bytes": len(data), "text": data.decode("utf-8")}
     except UnicodeDecodeError:
         return {"bytes": len(data), "base64": base64.b64encode(data).decode("ascii")}
 
 
+def drain(fd):
+    """Bytes already queued, without waiting; the newest 2 MiB if more arrived."""
+    data = bytearray()
+    while select.select([fd], [], [], 0)[0]:
+        try:
+            chunk = os.read(fd, 65536)
+        except BlockingIOError:
+            break
+        if not chunk:
+            raise HarnessError("Serial device disconnected during read.")
+        data.extend(chunk)
+        del data[:-MAX_REPLY]
+    return data
+
+
 def send(fd, command, ending):
     if not isinstance(command, str) or not command or any(c in command for c in "\r\n"):
         raise HarnessError("Supply one nonempty command without CR or LF.")
     payload = memoryview((command + {"lf": "\n", "crlf": "\r\n", "cr": "\r", "none": ""}[ending]).encode())
-    # Exclude queued boot messages and replies from the previous command.
-    termios.tcflush(fd, termios.TCIFLUSH)
     deadline = time.monotonic() + 3
     while payload:
         if not select.select([], [fd], [], max(0, deadline - time.monotonic()))[1]:
@@ -178,6 +195,10 @@ def execute(op, fd, args, request, result):
     read_time = seconds(request.get("read_time", args.read_time))
     settle = seconds(request.get("settle", args.settle))
     if op in ("step", "send"):
+        # Output queued since the last call (logs) is returned apart from this command's reply.
+        earlier = drain(fd)
+        if earlier:
+            result["serial_before"] = encode(earlier)
         send(fd, request.get("command"), args.eol)
         result["sent"] = True
     if op in ("step", "send", "read"):
