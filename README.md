@@ -4,6 +4,8 @@ Agent Eyes lets an agent inspect a physical display with a USB camera, send a se
 
 Agents opening this repository can follow the bench workflow and starter prompt in [AGENTS.md](AGENTS.md).
 
+For e-ink readers running CrossPoint, [eink-bench](https://github.com/itsthisjustin/eink-bench) builds on Agent Eyes with scripts that flash the device, capture its framebuffer, film refreshes and measure ghosting.
+
 ## Capture the screen and test an action
 
 From the repository root on the hardware host, list the devices and take a baseline photo.
