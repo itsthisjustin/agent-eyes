@@ -18,6 +18,17 @@ Check the exit status and open the JPEG with your image viewer. If multiple came
 
 If the top of the display points left in the photo, run `./agent-eyes rotate right`. If it points right, use `rotate left`. Capture a fresh frame to verify. The setting persists for the Mac account used to run the harness, including over SSH.
 
+The web viewer and SSH captures use the highest-resolution camera video format. At the default 1× zoom the IPEVO V4K delivers 3264 × 2448 pixels, or 2448 × 3264 when rotated a quarter turn.
+
+For a close-up, put `--zoom` before the subcommand. It crops the center of the frame and accepts decimal factors from 1 to 8. Use the same factor for before and after comparisons. Zoom applies to one invocation, so a separate viewer or SSH command can use a different factor.
+
+```sh
+./agent-eyes --zoom 1.5 frame -o "$run_dir/closeup.jpg"
+./agent-eyes --zoom 1.5 view
+```
+
+For a persistent SSH session, start it with `./session-call start ssh -T "$BENCH_HOST" "'$BENCH_CLI' --zoom 1.5 session"`. For calibrated taps, keep all four screen corners in view and confirm the outline at that zoom. The browser stores separate calibrations for each zoom level.
+
 ## Send an action and inspect the result
 
 Use the command and expected result from the user's test case or the installed firmware's documentation. For a local test, set `FIRMWARE_COMMAND` to that command before running the step.
@@ -52,5 +63,7 @@ A still cannot show how a change looks while it happens (a flash, a crossfade, g
 ```sh
 ./session-call record "${FIRMWARE_COMMAND:?}" --duration 2 -o turn/
 ```
+
+Recordings default to half the cropped width and height. Add `--scale 1` to the record command to keep all pixels in the crop.
 
 The frames are `turn/<index>-<ms>.jpg` at the camera's rate (up to 15 fps at full resolution on the IPEVO V4K). Compare each frame with the first and last to time the change, and look at the frames in between for flashes or leftover content. Rebuilding the camera helper (any change to `camera/main.swift`) resets the Mac's camera permission unless `camera/signing-setup` has been run on the hardware host; then run `authorize` and click Allow on its desktop.

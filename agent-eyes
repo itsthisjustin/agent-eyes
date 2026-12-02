@@ -59,7 +59,7 @@ def set_rotation(turn):
         return angle
 
 
-def warm_frame(selector, rotate, record=None, on_rolling=None):
+def warm_frame(selector, rotate, record=None, on_rolling=None, zoom=1):
     # The helper owns worker.lock while warming up and between requests.
     # record=(seconds, scale) asks for every frame over that time instead of one;
     # on_rolling runs once the helper reports the recording has started.
@@ -76,7 +76,8 @@ def warm_frame(selector, rotate, record=None, on_rolling=None):
     error.unlink(missing_ok=True)
     rolling.unlink(missing_ok=True)
     extra = f" {record[0]:g} {record[1]:g}" if record else ""
-    write_atomic(request, f"{token} {angle}{extra}".encode())
+    zoom_field = f" {zoom}" if zoom != 1 else ""
+    write_atomic(request, f"{token} {angle}{extra}{zoom_field}".encode())
     try:
         deadline = time.monotonic() + 110
         next_check = 0
@@ -121,13 +122,13 @@ def warm_frame(selector, rotate, record=None, on_rolling=None):
         rolling.unlink(missing_ok=True)
 
 
-def camera(operation, selector=None, rotate=None, record=None, on_rolling=None):
+def camera(operation, selector=None, rotate=None, record=None, on_rolling=None, zoom=1):
     BUILD.mkdir(exist_ok=True)
     with (BUILD / "camera.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         subprocess.run([ROOT / "camera/build"], check=True, stdout=sys.stderr)
         if operation in ("frame", "record"):
-            return warm_frame(selector, rotate, record, on_rolling)
+            return warm_frame(selector, rotate, record, on_rolling, zoom)
         with tempfile.TemporaryDirectory(prefix="agent-eyes-") as tmp:
             args = ["/usr/bin/open", "-g", "-n", "-W", "-a", APP, "--args", operation, tmp]
             if selector is not None:
@@ -200,7 +201,7 @@ def view(args):
             args.rotate = saved_rotation()
         controls = b"<style>" + (ROOT / "tap-view.css").read_bytes() + b"</style>"
         body = '<body data-camera-key="{}"{}{}>'.format(
-            hashlib.sha256(json.dumps([args.camera,args.rotate]).encode()).hexdigest(),
+            hashlib.sha256(json.dumps([args.camera, args.rotate] + ([args.zoom] if args.zoom != 1 else [])).encode()).hexdigest(),
             ' data-opencv' if args.opencv else '',
             f' data-tap-token="{token}"' if args.public_tap else '').encode()
         page = page.replace(b'<canvas ', controls + body + b'<canvas ').replace(
@@ -265,7 +266,7 @@ def view(args):
                         self.send_error(404)
                         return
                     from tap_control import detect_screen
-                    reply = {"corners": detect_screen(camera("frame", args.camera, args.rotate))}
+                    reply = {"corners": detect_screen(camera("frame", args.camera, args.rotate, zoom=args.zoom))}
                 else:
                     corners = data.get("corners")
                     point = corners[0] if self.path == "/calibrate" and corners else data.get("point")
@@ -292,7 +293,7 @@ def view(args):
                 mime, data = "text/javascript", script
             elif self.path == "/frame.jpg":
                 try:
-                    mime, data = "image/jpeg", camera("frame", args.camera, args.rotate)
+                    mime, data = "image/jpeg", camera("frame", args.camera, args.rotate, zoom=args.zoom)
                 except ERRORS as exc:
                     status, mime, data = 503, "text/plain; charset=utf-8", str(exc).encode()
             else:
@@ -451,7 +452,7 @@ def execute(op, fd, args, request, result):
     if op == "step":
         time.sleep(settle)
     if op in ("step", "frame"):
-        return camera("frame", args.camera, args.rotate)
+        return camera("frame", args.camera, args.rotate, zoom=args.zoom)
     return None
 
 
@@ -474,7 +475,7 @@ def record(fd, args, request, result):
         send(fd, command, args.eol)
         result["sent"] = True
 
-    frames = camera("record", args.camera, args.rotate, (duration, scale), start)
+    frames = camera("record", args.camera, args.rotate, (duration, scale), start, zoom=args.zoom)
     if command is not None:
         result["serial"] = encode(drain(fd))
     return frames
@@ -560,6 +561,7 @@ def main():
     parser.add_argument("--camera", default=os.getenv("AGENT_EYES_CAMERA"), help="Exact camera name or ID")
     parser.add_argument("--rotate", choices=ROTATIONS, type=int,
                         help="Override the saved clockwise rotation for this invocation")
+    parser.add_argument("--zoom", type=float, default=1, help="Center crop by this factor (1–8, default 1)")
     parser.add_argument("--port", default=os.getenv("AGENT_EYES_PORT"), help="Serial device path")
     parser.add_argument("--baud", type=int, default=115200)
     parser.add_argument("--eol", choices=("lf", "crlf", "cr", "none"), default="lf")
@@ -590,8 +592,10 @@ def main():
     recorder.add_argument("command", nargs="?", help="Firmware command, sent once the camera is rolling")
     recorder.add_argument("-o", "--output", required=True, help="Folder for <index>-<ms>.jpg frames")
     recorder.add_argument("--duration", type=seconds, default=3, help="Seconds to film (default 3, at most 30)")
-    recorder.add_argument("--scale", type=float, default=0.5, help="Frame size relative to native capture dimensions (default 0.5)")
+    recorder.add_argument("--scale", type=float, default=0.5, help="Frame size relative to the cropped frame dimensions (default 0.5)")
     args = parser.parse_args()
+    if not 1 <= args.zoom <= 8:
+        parser.error("--zoom must be between 1 and 8")
     result = {}
     try:
         if args.op == "view":

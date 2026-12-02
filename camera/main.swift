@@ -40,14 +40,21 @@ final class Frames: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     var pendingRequest = ""
     var lastRequest = ""
     var lastActivity = ProcessInfo.processInfo.systemUptime
-    // A recording request is "<token> <angle> <seconds> <scale>": every frame for that
+    // A recording request is "<token> <angle> <seconds> <scale> [zoom]": every frame for that
     // long goes to rec-<token>/<index>-<ms>.jpg, then frame.jpg answers with a JSON summary.
-    var recording: (token: String, angle: String, start: CMTime, end: CMTime, scale: CGFloat,
+    var recording: (token: String, angle: String, zoom: CGFloat, start: CMTime, end: CMTime, scale: CGFloat,
                     folder: URL, count: Int)?
 
-    func jpeg(_ buffer: CVPixelBuffer, angle: String, scale: CGFloat, quality: CGFloat) -> Data? {
+    func jpeg(_ buffer: CVPixelBuffer, angle: String, zoom: CGFloat, scale: CGFloat, quality: CGFloat) -> Data? {
         let orientation: CGImagePropertyOrientation = ["90": .right, "180": .down, "270": .left][angle] ?? .up
         var image = CIImage(cvPixelBuffer: buffer).oriented(orientation)
+        if zoom > 1 {
+            let bounds = image.extent
+            let width = max(1, floor(bounds.width / zoom))
+            let height = max(1, floor(bounds.height / zoom))
+            image = image.cropped(to: CGRect(x: floor(bounds.midX - width / 2),
+                                             y: floor(bounds.midY - height / 2), width: width, height: height))
+        }
         if scale < 1 { image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale)) }
         return context.jpegRepresentation(of: image, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
             options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: quality])
@@ -65,7 +72,7 @@ final class Frames: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
             } catch { fail(error.localizedDescription) }
             return
         }
-        guard let data = jpeg(buffer, angle: rec.angle, scale: rec.scale, quality: 0.8) else {
+        guard let data = jpeg(buffer, angle: rec.angle, zoom: rec.zoom, scale: rec.scale, quality: 0.8) else {
             fail("Could not encode camera frame.")
         }
         let name = String(format: "%05d-%06d.jpg", rec.count, Int((elapsed * 1000).rounded()))
@@ -93,7 +100,12 @@ final class Frames: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
             if now - lastActivity >= 15 { exit(0) }
             return
         }
-        let fields = request.split(separator: " ").map(String.init)
+        var fields = request.split(separator: " ").map(String.init)
+        var zoom: CGFloat = 1
+        if fields.count == 3 || fields.count == 5 {
+            guard let value = Double(fields.removeLast()), (1...8).contains(value) else { fail("Invalid zoom.") }
+            zoom = CGFloat(value)
+        }
         if fields.count == 4 {
             // Recording starts on the first sample after the request; the client sends its
             // command once "rolling" names the token, so the change is on camera from its start.
@@ -106,7 +118,7 @@ final class Frames: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 try Data(fields[0].utf8).write(to: directory.appendingPathComponent("rolling"), options: .atomic)
             } catch { fail(error.localizedDescription) }
-            recording = (fields[0], fields[1], timestamp, timestamp + CMTime(seconds: seconds, preferredTimescale: 1000),
+            recording = (fields[0], fields[1], zoom, timestamp, timestamp + CMTime(seconds: seconds, preferredTimescale: 1000),
                          CGFloat(scale), folder, 0)
             record(buffer, at: timestamp)
             return
@@ -118,12 +130,11 @@ final class Frames: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         }
         lastRequest = request
         lastActivity = now
-        let parts = request.split(separator: " ")
-        guard parts.count == 2 else { fail("Malformed frame request.") }
-        guard let still = jpeg(buffer, angle: String(parts[1]), scale: 1, quality: 0.9)
+        guard fields.count == 2 else { fail("Malformed frame request.") }
+        guard let still = jpeg(buffer, angle: fields[1], zoom: zoom, scale: 1, quality: 0.9)
         else { fail("Could not encode camera frame.") }
         do {
-            try (Data(parts[0].utf8) + still).write(to: directory.appendingPathComponent("frame.jpg"),
+            try (Data(fields[0].utf8) + still).write(to: directory.appendingPathComponent("frame.jpg"),
                                                   options: .atomic)
         } catch { fail(error.localizedDescription) }
     }

@@ -38,6 +38,8 @@ Check the exit status before opening the local JPEG. To write a file on the hard
 
 On the bench Mac, run `./agent-eyes view` and open `http://127.0.0.1:8765/`. The page takes a fresh still, displays it, then immediately requests the next one. The viewer uses the saved rotation and opens only the camera. To select a camera, run `./agent-eyes --camera "CAMERA NAME" view`.
 
+Use `./agent-eyes --zoom 1.5 view` for a centered digital zoom, or `./agent-eyes --zoom 1.5 frame -o closeup.jpg` for one JPEG. The factor applies to that invocation and accepts decimals from 1 to 8. At 2×, each output dimension is half the original. Recordings apply their output scale after the crop. Tap calibration is saved separately for each zoom level.
+
 From another computer, use the same `BENCH_HOST` and `BENCH_CLI` as above. This starts the viewer and forwards its loopback port in one SSH connection.
 
 ```sh

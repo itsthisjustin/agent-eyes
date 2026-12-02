@@ -33,7 +33,7 @@ class WarmFrameTest(unittest.TestCase):
                         deadline = time.monotonic() + 3
                         while time.monotonic() < deadline:
                             try:
-                                token, angle = (folder / "request").read_bytes().split()
+                                token, angle = (folder / "request").read_bytes().split(maxsplit=1)
                             except FileNotFoundError:
                                 continue
                             if token != previous:
@@ -52,7 +52,7 @@ class WarmFrameTest(unittest.TestCase):
 
             with patch.dict(capture.__globals__, BUILD=Path(tmp)), patch.object(subprocess, "run", launch):
                 self.assertEqual(capture("bench", 90), b"90")
-                self.assertEqual(capture("bench", 180), b"180")
+                self.assertEqual(capture("bench", 180, zoom=2), b"180 2")
                 self.assertEqual(len(workers), 1)
                 workers[0].join(3)
 
@@ -62,15 +62,15 @@ class ViewerTest(unittest.TestCase):
         script = """
 import runpy, sys
 main = runpy.run_path(sys.argv[1])["main"]
-def capture(operation, selector, rotation):
-    assert (operation, selector, rotation) == ("frame", "bench", 90)
+def capture(operation, selector, rotation, zoom):
+    assert (operation, selector, rotation, zoom) == ("frame", "bench", 90, 1.5)
     result = next(replies)
     if isinstance(result, Exception):
         raise result
     return result
 replies = iter([OSError("camera busy"), b"first", b"second"])
 main.__globals__["camera"] = capture
-sys.argv = ["agent-eyes", "--camera", "bench", "--rotate", "90", "view", "--listen-port", "0"]
+sys.argv = ["agent-eyes", "--camera", "bench", "--rotate", "90", "--zoom", "1.5", "view", "--listen-port", "0"]
 sys.exit(main())
 """
         with subprocess.Popen([sys.executable, "-c", script, str(CLI)], stdout=subprocess.PIPE,
