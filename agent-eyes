@@ -590,7 +590,7 @@ def main():
     recorder.add_argument("command", nargs="?", help="Firmware command, sent once the camera is rolling")
     recorder.add_argument("-o", "--output", required=True, help="Folder for <index>-<ms>.jpg frames")
     recorder.add_argument("--duration", type=seconds, default=3, help="Seconds to film (default 3, at most 30)")
-    recorder.add_argument("--scale", type=float, default=0.5, help="Frame size relative to 1920x1080 (default 0.5)")
+    recorder.add_argument("--scale", type=float, default=0.5, help="Frame size relative to native capture dimensions (default 0.5)")
     args = parser.parse_args()
     result = {}
     try:

@@ -53,4 +53,4 @@ A still cannot show how a change looks while it happens (a flash, a crossfade, g
 ./session-call record "${FIRMWARE_COMMAND:?}" --duration 2 -o turn/
 ```
 
-The frames are `turn/<index>-<ms>.jpg` at the camera's rate (30 fps on the IPEVO V4K). Compare each frame with the first and last to time the change, and look at the frames in between for flashes or leftover content. Rebuilding the camera helper (any change to `camera/main.swift`) resets the Mac's camera permission unless `camera/signing-setup` has been run on the hardware host; then run `authorize` and click Allow on its desktop.
+The frames are `turn/<index>-<ms>.jpg` at the camera's rate (up to 15 fps at full resolution on the IPEVO V4K). Compare each frame with the first and last to time the change, and look at the frames in between for flashes or leftover content. Rebuilding the camera helper (any change to `camera/main.swift`) resets the Mac's camera permission unless `camera/signing-setup` has been run on the hardware host; then run `authorize` and click Allow on its desktop.

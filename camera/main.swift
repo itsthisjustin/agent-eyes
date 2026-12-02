@@ -165,14 +165,31 @@ func run() {
         guard session.canAddInput(input) else { fail("Cannot open camera input.") }
         session.addInput(input)
     } catch { fail(error.localizedDescription) }
-    if session.canSetSessionPreset(.hd1920x1080) { session.sessionPreset = .hd1920x1080 }
     let frames = Frames()
     let output = AVCaptureVideoDataOutput()
-    output.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
     output.alwaysDiscardsLateVideoFrames = true
     output.setSampleBufferDelegate(frames, queue: DispatchQueue(label: "frames"))
     guard session.canAddOutput(output) else { fail("Cannot attach video output.") }
     session.addOutput(output)
+
+    func rank(_ format: AVCaptureDevice.Format) -> (Int64, Double) {
+        let size = format.formatDescription.dimensions
+        let pixels = Int64(size.width) * Int64(size.height)
+        return (pixels, format.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0)
+    }
+    guard let format = camera.formats.filter({ $0.formatDescription.mediaType == .video })
+        .max(by: { rank($0) < rank($1) }) else { fail("Camera has no video formats.") }
+    do {
+        try camera.lockForConfiguration()
+        defer { camera.unlockForConfiguration() }
+        camera.activeFormat = format
+    } catch { fail(error.localizedDescription) }
+    let size = format.formatDescription.dimensions
+    output.videoSettings = [
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+        kCVPixelBufferWidthKey as String: size.width,
+        kCVPixelBufferHeightKey as String: size.height
+    ]
     withExtendedLifetime((session, frames)) {
         let watchdog = DispatchSource.makeTimerSource()
         watchdog.schedule(deadline: .now() + 12)
@@ -182,6 +199,10 @@ func run() {
         frames.watchdog = watchdog
         watchdog.resume()
         session.startRunning()
+        let activeSize = camera.activeFormat.formatDescription.dimensions
+        guard activeSize.width == size.width, activeSize.height == size.height else {
+            fail("Camera started at \(activeSize.width)×\(activeSize.height), expected \(size.width)×\(size.height).")
+        }
         DispatchSemaphore(value: 0).wait()
     }
 }

@@ -112,7 +112,7 @@ def main():
     parser.add_argument("--read-time", type=float)
     parser.add_argument("-o", "--output", help="JPEG path, or a folder for record")
     parser.add_argument("--duration", type=float, help="record: seconds to film")
-    parser.add_argument("--scale", type=float, help="record: frame size relative to 1920x1080")
+    parser.add_argument("--scale", type=float, help="record: frame size relative to native capture dimensions")
     parser.add_argument("--timeout", type=float, default=60)
     call(parser.parse_args())
 
