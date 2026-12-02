@@ -52,7 +52,7 @@ class WarmFrameTest(unittest.TestCase):
 
             with patch.dict(capture.__globals__, BUILD=Path(tmp)), patch.object(subprocess, "run", launch):
                 self.assertEqual(capture("bench", 90), b"90")
-                self.assertEqual(capture("bench", 180, zoom=2), b"180 2")
+                self.assertEqual(capture("bench", 180, zoom=2, mode="motion"), b"180 2 motion")
                 self.assertEqual(len(workers), 1)
                 workers[0].join(3)
 
@@ -62,15 +62,15 @@ class ViewerTest(unittest.TestCase):
         script = """
 import runpy, sys
 main = runpy.run_path(sys.argv[1])["main"]
-def capture(operation, selector, rotation, zoom):
-    assert (operation, selector, rotation, zoom) == ("frame", "bench", 90, 1.5)
+def capture(operation, selector, rotation, zoom, mode):
+    assert (operation, selector, rotation, zoom, mode) == ("frame", "bench", 90, 2, "motion")
     result = next(replies)
     if isinstance(result, Exception):
         raise result
     return result
 replies = iter([OSError("camera busy"), b"first", b"second"])
 main.__globals__["camera"] = capture
-sys.argv = ["agent-eyes", "--camera", "bench", "--rotate", "90", "--zoom", "1.5", "view", "--listen-port", "0"]
+sys.argv = ["agent-eyes", "--camera", "bench", "--rotate", "90", "--zoom", "1.5", "--mode", "motion", "view", "--listen-port", "0"]
 sys.exit(main())
 """
         with subprocess.Popen([sys.executable, "-c", script, str(CLI)], stdout=subprocess.PIPE,
@@ -79,14 +79,16 @@ sys.exit(main())
                 self.assertTrue(select.select([viewer.stdout], [], [], 5)[0])
                 url = viewer.stdout.readline().strip().split()[-1]
                 with urlopen(url, timeout=3) as page:
-                    self.assertIn(b"fetch('/frame.jpg')", page.read())
+                    self.assertIn(b'value="1.5"', page.read())
+                with urlopen(url + "?zoom=2", timeout=3) as page:
+                    self.assertIn(b'value="2.0"', page.read())
                 with self.assertRaises(HTTPError) as failure:
-                    urlopen(url + "frame.jpg", timeout=3)
+                    urlopen(url + "frame.jpg?zoom=2", timeout=3)
                 with failure.exception as reply:
                     self.assertEqual(reply.code, 503)
                     self.assertIn(b"camera busy", reply.read())
                 for expected in (b"first", b"second"):
-                    with urlopen(url + "frame.jpg", timeout=3) as reply:
+                    with urlopen(url + "frame.jpg?zoom=2", timeout=3) as reply:
                         self.assertEqual(reply.headers["Content-Type"], "image/jpeg")
                         self.assertEqual(reply.read(), expected)
             finally:

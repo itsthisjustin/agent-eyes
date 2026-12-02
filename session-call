@@ -67,6 +67,8 @@ def call(args):
         request["read_time"] = args.read_time
     if args.duration is not None:
         request["duration"] = args.duration
+    if args.mode is not None:
+        request["mode"] = args.mode
     if args.scale is not None:
         request["scale"] = args.scale
     with IN.open("a") as stream:
@@ -112,6 +114,7 @@ def main():
     parser.add_argument("--read-time", type=float)
     parser.add_argument("-o", "--output", help="JPEG path, or a folder for record")
     parser.add_argument("--duration", type=float, help="record: seconds to film")
+    parser.add_argument("--mode", choices=("detail", "motion"), help="Camera mode for this request")
     parser.add_argument("--scale", type=float, help="record: frame size relative to the cropped frame dimensions")
     parser.add_argument("--timeout", type=float, default=60)
     call(parser.parse_args())

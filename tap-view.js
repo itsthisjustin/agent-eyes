@@ -53,7 +53,7 @@ if (token) {
     if (busy) return;
     busy = true; reset();
     try {
-      corners = (await request('/detect', {})).corners;
+      corners = (await request('/detect', {zoom: initialZoom})).corners;
       message.textContent = 'Check the outline against the active display.';
     } catch (e) { message.textContent = e.message; }
     finally { busy = false; draw(); }

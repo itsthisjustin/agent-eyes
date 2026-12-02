@@ -38,7 +38,7 @@ Check the exit status before opening the local JPEG. To write a file on the hard
 
 On the bench Mac, run `./agent-eyes view` and open `http://127.0.0.1:8765/`. The page takes a fresh still, displays it, then immediately requests the next one. The viewer uses the saved rotation and opens only the camera. To select a camera, run `./agent-eyes --camera "CAMERA NAME" view`.
 
-Use `./agent-eyes --zoom 1.5 view` for a centered digital zoom, or `./agent-eyes --zoom 1.5 frame -o closeup.jpg` for one JPEG. The factor applies to that invocation and accepts decimals from 1 to 8. At 2×, each output dimension is half the original. Recordings apply their output scale after the crop. Tap calibration is saved separately for each zoom level.
+Use `./agent-eyes --zoom 1.5 view` for a centered digital zoom, or `./agent-eyes --zoom 1.5 frame -o closeup.jpg` for one JPEG. The factor applies to that invocation and accepts decimals from 1 to 8. At 2×, each output dimension is half the original. Recordings apply their output scale after the crop. In the web viewer, enter a zoom factor and press **Apply** to change the crop for that tab. Tap calibration is saved separately for each zoom level and camera mode.
 
 From another computer, use the same `BENCH_HOST` and `BENCH_CLI` as above. This starts the viewer and forwards its loopback port in one SSH connection.
 
@@ -87,7 +87,7 @@ If the photo is sideways, turn the image and check a fresh frame.
 
 Use `rotate left` for a counterclockwise turn. Run `rotate` alone to see the current angle, or set an absolute angle with `rotate 0`, `90`, `180`, or `270`. Over SSH, use `ssh -T "$BENCH_HOST" "'$BENCH_CLI' rotate left"`.
 
-The setting applies to all cameras for that Mac account and takes effect on the next optical frame, including in an open session. It is saved in `~/Library/Application Support/Agent Eyes/rotation`. Captures use the camera video format with the most pixels. Among equally large formats, the helper prefers the one with the highest supported frame rate. The first request starts the camera and allows half a second for exposure to settle. The helper stays warm for 15 seconds after each capture, including standalone frames, firmware steps, session requests and browser previews. Each request gets a new sample. To try a single capture at native orientation, use `./agent-eyes --rotate 0 frame -o preview.jpg`.
+The setting applies to all cameras for that Mac account and takes effect on the next optical frame, including in an open session. It is saved in `~/Library/Application Support/Agent Eyes/rotation`. The default `--mode detail` uses the camera video format with the most pixels. For 1920 × 1080 at 30 fps, use `./agent-eyes --mode motion record --duration 2 -o turn/`. Motion mode requires the camera to support that format. A session request can include `"mode":"motion"` or `"mode":"detail"` for one capture. In detail mode, among equally large formats, the helper prefers the one with the highest supported frame rate. The first request starts the camera and allows half a second for exposure to settle. The helper stays warm for 15 seconds after each capture, including standalone frames, firmware steps, session requests and browser previews. Each request gets a new sample. To try a single capture at native orientation, use `./agent-eyes --rotate 0 frame -o preview.jpg`.
 
 ## Serial and session interface
 

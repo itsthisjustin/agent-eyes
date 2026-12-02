@@ -37,6 +37,7 @@ final class Frames: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     let context = CIContext()
     var watchdog: DispatchSourceTimer?
     var firstFrame: CMTime?
+    var motion = false
     var pendingRequest = ""
     var lastRequest = ""
     var lastActivity = ProcessInfo.processInfo.systemUptime
@@ -101,6 +102,9 @@ final class Frames: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
             return
         }
         var fields = request.split(separator: " ").map(String.init)
+        let wantsMotion = fields.last == "motion"
+        if wantsMotion != motion { exit(0) } // Client relaunches with the requested camera format.
+        if wantsMotion { fields.removeLast() }
         var zoom: CGFloat = 1
         if fields.count == 3 || fields.count == 5 {
             guard let value = Double(fields.removeLast()), (1...8).contains(value) else { fail("Invalid zoom.") }
@@ -177,6 +181,8 @@ func run() {
         session.addInput(input)
     } catch { fail(error.localizedDescription) }
     let frames = Frames()
+    let request = try? String(contentsOf: directory.appendingPathComponent("request"), encoding: .utf8)
+    frames.motion = request?.hasSuffix(" motion") == true
     let output = AVCaptureVideoDataOutput()
     output.alwaysDiscardsLateVideoFrames = true
     output.setSampleBufferDelegate(frames, queue: DispatchQueue(label: "frames"))
@@ -188,12 +194,25 @@ func run() {
         let pixels = Int64(size.width) * Int64(size.height)
         return (pixels, format.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0)
     }
-    guard let format = camera.formats.filter({ $0.formatDescription.mediaType == .video })
-        .max(by: { rank($0) < rank($1) }) else { fail("Camera has no video formats.") }
+    var formats = camera.formats.filter { $0.formatDescription.mediaType == .video }
+    if frames.motion {
+        formats = formats.filter { format in
+            let size = format.formatDescription.dimensions
+            return size.width == 1920 && size.height == 1080 &&
+                format.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= 30 && $0.maxFrameRate >= 30 }
+        }
+        if formats.isEmpty { fail("Camera does not support 1920×1080 at 30 fps. Use --mode detail.") }
+    }
+    guard let format = formats.max(by: { rank($0) < rank($1) }) else { fail("Camera has no video formats.") }
     do {
         try camera.lockForConfiguration()
         defer { camera.unlockForConfiguration() }
         camera.activeFormat = format
+        if frames.motion {
+            let duration = CMTime(value: 1, timescale: 30)
+            camera.activeVideoMinFrameDuration = duration
+            camera.activeVideoMaxFrameDuration = duration
+        }
     } catch { fail(error.localizedDescription) }
     let size = format.formatDescription.dimensions
     output.videoSettings = [

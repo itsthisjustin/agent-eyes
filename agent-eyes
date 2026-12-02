@@ -23,6 +23,7 @@ import termios
 import time
 import tty
 import uuid
+from urllib.parse import parse_qs, urlsplit
 
 ROOT = Path(__file__).resolve().parent
 BUILD = ROOT / ".build"
@@ -59,7 +60,7 @@ def set_rotation(turn):
         return angle
 
 
-def warm_frame(selector, rotate, record=None, on_rolling=None, zoom=1):
+def warm_frame(selector, rotate, record=None, on_rolling=None, zoom=1, mode="detail"):
     # The helper owns worker.lock while warming up and between requests.
     # record=(seconds, scale) asks for every frame over that time instead of one;
     # on_rolling runs once the helper reports the recording has started.
@@ -77,7 +78,8 @@ def warm_frame(selector, rotate, record=None, on_rolling=None, zoom=1):
     rolling.unlink(missing_ok=True)
     extra = f" {record[0]:g} {record[1]:g}" if record else ""
     zoom_field = f" {zoom}" if zoom != 1 else ""
-    write_atomic(request, f"{token} {angle}{extra}{zoom_field}".encode())
+    mode_field = " motion" if mode == "motion" else ""
+    write_atomic(request, f"{token} {angle}{extra}{zoom_field}{mode_field}".encode())
     try:
         deadline = time.monotonic() + 110
         next_check = 0
@@ -122,13 +124,13 @@ def warm_frame(selector, rotate, record=None, on_rolling=None, zoom=1):
         rolling.unlink(missing_ok=True)
 
 
-def camera(operation, selector=None, rotate=None, record=None, on_rolling=None, zoom=1):
+def camera(operation, selector=None, rotate=None, record=None, on_rolling=None, zoom=1, mode="detail"):
     BUILD.mkdir(exist_ok=True)
     with (BUILD / "camera.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         subprocess.run([ROOT / "camera/build"], check=True, stdout=sys.stderr)
         if operation in ("frame", "record"):
-            return warm_frame(selector, rotate, record, on_rolling, zoom)
+            return warm_frame(selector, rotate, record, on_rolling, zoom, mode)
         with tempfile.TemporaryDirectory(prefix="agent-eyes-") as tmp:
             args = ["/usr/bin/open", "-g", "-n", "-W", "-a", APP, "--args", operation, tmp]
             if selector is not None:
@@ -148,17 +150,24 @@ VIEW_PAGE = b"""<!doctype html><html lang="en"><meta charset="utf-8">
 <style>body{margin:0;background:#171717;color:white;font:1rem system-ui}
 canvas{display:block;width:100%;height:100vh;object-fit:contain}
 output{position:fixed;top:1rem;left:1rem;background:#171717;padding:.4rem}
-output:empty{display:none}</style>
-<canvas width="0" height="0" role="img" aria-label="Bench camera"></canvas><output aria-live="polite">Connecting to camera...</output>
+#zoom-form{position:fixed;right:.6rem;top:.6rem;background:#202622;color:white;border-radius:.5rem;padding:.4rem .6rem} #zoom-form input{font:inherit;width:4em} output:empty{display:none}</style>
+<canvas width="0" height="0" role="img" aria-label="Bench camera"></canvas><form id="zoom-form"><label>Zoom <input name="zoom" type="number" required min="1" max="8" step="any" value="ZOOM_VALUE"></label> <button>Apply</button></form><output aria-live="polite">Connecting to camera...</output>
 <script>
 const camera = document.querySelector('canvas'), status = document.querySelector('output');
 const context = camera.getContext('2d');
 const frame = new Image();
+const initialZoom = Number(document.querySelector('[name=zoom]').value);
+document.querySelector('#zoom-form').onsubmit = event => {
+  event.preventDefault();
+  const url = new URL(location.href);
+  url.searchParams.set('zoom', event.target.elements.zoom.value);
+  location.assign(url);
+};
 async function refresh() {
   let url;
   let delay = 0;
   try {
-    const reply = await fetch('/frame.jpg');
+    const reply = await fetch('/frame.jpg?zoom=' + initialZoom);
     if (!reply.ok) throw new Error(await reply.text());
     url = URL.createObjectURL(await reply.blob());
     frame.src = url;
@@ -200,8 +209,7 @@ def view(args):
         if args.rotate is None:
             args.rotate = saved_rotation()
         controls = b"<style>" + (ROOT / "tap-view.css").read_bytes() + b"</style>"
-        body = '<body data-camera-key="{}"{}{}>'.format(
-            hashlib.sha256(json.dumps([args.camera, args.rotate] + ([args.zoom] if args.zoom != 1 else [])).encode()).hexdigest(),
+        body = '<body data-camera-key="CAMERA_KEY"{}{}>'.format(
             ' data-opencv' if args.opencv else '',
             f' data-tap-token="{token}"' if args.public_tap else '').encode()
         page = page.replace(b'<canvas ', controls + body + b'<canvas ').replace(
@@ -224,6 +232,12 @@ def view(args):
         if response + "_ERR" in lines:
             raise HarnessError(f"Firmware rejected {command}.")
         return {"command": command, "ack": response + "_OK" in lines}
+
+    def web_zoom(value):
+        zoom = float(value)
+        if not 1 <= zoom <= 8:
+            raise ValueError("Zoom must be between 1 and 8.")
+        return zoom
 
     class Preview(BaseHTTPRequestHandler):
         def do_POST(self):
@@ -266,7 +280,7 @@ def view(args):
                         self.send_error(404)
                         return
                     from tap_control import detect_screen
-                    reply = {"corners": detect_screen(camera("frame", args.camera, args.rotate, zoom=args.zoom))}
+                    reply = {"corners": detect_screen(camera("frame", args.camera, args.rotate, zoom=web_zoom(data.get("zoom", args.zoom)), mode=args.mode))}
                 else:
                     corners = data.get("corners")
                     point = corners[0] if self.path == "/calibrate" and corners else data.get("point")
@@ -287,13 +301,25 @@ def view(args):
                 self.send_error(403)
                 return
             status = 200
-            if self.path == "/":
-                mime, data = "text/html", page
+            url = urlsplit(self.path)
+            try:
+                zoom = web_zoom(parse_qs(url.query, keep_blank_values=True).get("zoom", [args.zoom])[0])
+            except ValueError as exc:
+                self.respond(400, "text/plain", str(exc).encode())
+                return
+            if url.path == "/":
+                calibration = [args.camera, args.rotate]
+                if zoom != 1:
+                    calibration.append(zoom)
+                if args.mode != "detail":
+                    calibration.append(args.mode)
+                key = hashlib.sha256(json.dumps(calibration).encode()).hexdigest().encode()
+                mime, data = "text/html", page.replace(b"ZOOM_VALUE", str(zoom).encode()).replace(b"CAMERA_KEY", key)
             elif self.path == "/tap-view.js" and token:
                 mime, data = "text/javascript", script
-            elif self.path == "/frame.jpg":
+            elif url.path == "/frame.jpg":
                 try:
-                    mime, data = "image/jpeg", camera("frame", args.camera, args.rotate, zoom=args.zoom)
+                    mime, data = "image/jpeg", camera("frame", args.camera, args.rotate, zoom=zoom, mode=args.mode)
                 except ERRORS as exc:
                     status, mime, data = 503, "text/plain; charset=utf-8", str(exc).encode()
             else:
@@ -436,8 +462,11 @@ def send(fd, command, ending):
 def execute(op, fd, args, request, result):
     if op not in ("frame", "send", "read", "step", "record"):
         raise HarnessError("Expected op frame, read, send, step, or record.")
+    mode = request.get("mode", args.mode)
+    if mode not in ("detail", "motion"):
+        raise HarnessError("Expected camera mode detail or motion.")
     if op == "record":
-        return record(fd, args, request, result)
+        return record(fd, args, request, result, mode)
     read_time = seconds(request.get("read_time", args.read_time))
     settle = seconds(request.get("settle", args.settle))
     if op in ("step", "send"):
@@ -452,11 +481,11 @@ def execute(op, fd, args, request, result):
     if op == "step":
         time.sleep(settle)
     if op in ("step", "frame"):
-        return camera("frame", args.camera, args.rotate, zoom=args.zoom)
+        return camera("frame", args.camera, args.rotate, zoom=args.zoom, mode=mode)
     return None
 
 
-def record(fd, args, request, result):
+def record(fd, args, request, result, mode):
     # Film a change: frames at the camera's rate for `duration` seconds, with the optional
     # firmware command sent once the camera is rolling. Returns [(ms from start, jpeg)].
     duration = seconds(request.get("duration", 3))
@@ -475,7 +504,7 @@ def record(fd, args, request, result):
         send(fd, command, args.eol)
         result["sent"] = True
 
-    frames = camera("record", args.camera, args.rotate, (duration, scale), start, zoom=args.zoom)
+    frames = camera("record", args.camera, args.rotate, (duration, scale), start, zoom=args.zoom, mode=mode)
     if command is not None:
         result["serial"] = encode(drain(fd))
     return frames
@@ -561,6 +590,8 @@ def main():
     parser.add_argument("--camera", default=os.getenv("AGENT_EYES_CAMERA"), help="Exact camera name or ID")
     parser.add_argument("--rotate", choices=ROTATIONS, type=int,
                         help="Override the saved clockwise rotation for this invocation")
+    parser.add_argument("--mode", choices=("detail", "motion"), default="detail",
+                        help="Camera format: highest resolution (detail) or 1080p at 30 fps (motion)")
     parser.add_argument("--zoom", type=float, default=1, help="Center crop by this factor (1–8, default 1)")
     parser.add_argument("--port", default=os.getenv("AGENT_EYES_PORT"), help="Serial device path")
     parser.add_argument("--baud", type=int, default=115200)
