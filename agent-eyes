@@ -189,10 +189,27 @@ def view(args):
             b'</html>', b'<script src="/tap-view.js"></script></body></html>')
         script = (ROOT / "tap-view.js").read_bytes()
 
+    def send_control(command, response):
+        nonlocal serial_fd
+        result = {}
+        with serial_lock:
+            if serial_fd is None:
+                serial_fd = serial_context.enter_context(serial_port(select_port(args.port), args.baud))
+            try:
+                execute("send", serial_fd, args, {"command": command}, result)
+            except ERRORS:
+                serial_context.close()
+                serial_fd = None
+                raise
+        lines = result["serial"].get("text", "").splitlines()
+        if response + "_ERR" in lines:
+            raise HarnessError(f"Firmware rejected {command}.")
+        return {"command": command, "ack": response + "_OK" in lines}
+
     class Preview(BaseHTTPRequestHandler):
         def do_POST(self):
             nonlocal serial_fd
-            if not token or self.path not in ("/calibrate", "/tap", "/detect", "/release"):
+            if not token or self.path not in ("/calibrate", "/tap", "/detect", "/release", "/back"):
                 self.send_error(404)
                 return
             if (self.headers.get("Host", "").partition(":")[0] not in ("localhost", "127.0.0.1")
@@ -223,6 +240,8 @@ def view(args):
                                     reply = {"message": "No releasable agent session on this port."}
                                 else:
                                     reply = {"message": "Release requested. The session exits after its current command."}
+                elif self.path == "/back":
+                    reply = send_control("CMD:KEY BACK", "KEY")
                 elif self.path == "/detect":
                     if not args.opencv:
                         self.send_error(404)
@@ -236,19 +255,7 @@ def view(args):
                     reply = {"ok": True}
                     if self.path == "/tap":
                         command = f"CMD:TAP {x:.6f} {y:.6f}"
-                        with serial_lock:
-                            if serial_fd is None:
-                                serial_fd = serial_context.enter_context(serial_port(select_port(args.port), args.baud))
-                            try:
-                                execute("send", serial_fd, args, {"command": command}, reply)
-                            except ERRORS:
-                                serial_context.close()
-                                serial_fd = None
-                                raise
-                        lines = reply["serial"].get("text", "").splitlines()
-                        if "TAP_ERR" in lines:
-                            raise HarnessError("Firmware rejected the tap.")
-                        reply = {"command": command, "ack": "TAP_OK" in lines}
+                        reply = send_control(command, "TAP")
             except (ValueError, KeyError, TypeError) as exc:
                 self.respond(400, "text/plain", str(exc).encode())
             except ERRORS as exc:

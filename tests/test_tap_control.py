@@ -76,6 +76,8 @@ class TapTest(unittest.TestCase):
                 self.assertEqual(result["command"], "CMD:TAP 0.250000 0.750000")
                 self.assertFalse(result["ack"])
                 self.assertEqual(os.read(master, 128), b"CMD:TAP 0.250000 0.750000\n")
+                self.assertEqual(request("back", None)["command"], "CMD:KEY BACK")
+                self.assertEqual(os.read(master, 128), b"CMD:KEY BACK\n")
                 self.assertIn("Viewer released", request("release", None)["message"])
                 with subprocess.Popen([CLI, "--port", os.ttyname(slave), "session"],
                                       stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as agent:

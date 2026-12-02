@@ -3,7 +3,7 @@ const token = document.body.dataset.tapToken || location.hash.slice(1);
 if (token) {
   document.body.classList.add('controls');
   const bar = document.createElement('section');
-  bar.innerHTML = '<nav aria-label="Reader controls"><button id="detect">Suggest corners</button><button id="manual">Set screen</button><button id="confirm" hidden>Use corners</button><button id="release">Release serial</button></nav><span role="status"></span>';
+  bar.innerHTML = '<nav aria-label="Reader controls"><button id="back">Back</button><button id="detect">Suggest corners</button><button id="manual">Set screen</button><button id="confirm" hidden>Use corners</button><button id="release">Release serial</button></nav><span role="status"></span>';
   const overlay = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
   overlay.setAttribute('viewBox', '0 0 1 1');
   overlay.setAttribute('preserveAspectRatio', 'none');
@@ -83,6 +83,15 @@ if (token) {
     try {
       const result = await request('/tap', {point, corners});
       message.textContent = result.command + (result.ack ? ' — acknowledged' : ' — sent, no TAP_OK received');
+    } catch (e) { message.textContent = e.message; }
+    finally { busy = false; }
+  };
+  bar.querySelector('#back').onclick = async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      const result = await request('/back', {});
+      message.textContent = result.ack ? 'Back key acknowledged.' : 'Back sent. No acknowledgment from the reader.';
     } catch (e) { message.textContent = e.message; }
     finally { busy = false; }
   };
