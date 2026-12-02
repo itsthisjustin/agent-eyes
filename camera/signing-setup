@@ -1,0 +1,37 @@
+#!/bin/sh
+# One-time setup: a self-signed code-signing identity in its own keychain, so every
+# rebuild of the camera helper keeps the same signature and macOS keeps its Camera
+# permission. Without it, build signs ad hoc and a rebuild can ask for Camera again.
+set -eu
+state="$HOME/Library/Application Support/Agent Eyes"
+keychain="$state/signing.keychain-db"
+name="Agent Eyes Camera Local"
+if [ -f "$keychain" ]; then echo "Signing identity already set up: $keychain"; exit 0; fi
+mkdir -p "$state"
+umask 077
+password=$(openssl rand -hex 24)
+printf %s "$password" > "$state/signing.password"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cat > "$tmp/cert.cnf" <<CNF
+[req]
+distinguished_name = dn
+x509_extensions = ext
+prompt = no
+[dn]
+CN = $name
+[ext]
+basicConstraints = critical, CA:false
+keyUsage = critical, digitalSignature
+extendedKeyUsage = critical, codeSigning
+CNF
+openssl req -x509 -newkey rsa:2048 -nodes -days 3650 -config "$tmp/cert.cnf" \
+    -keyout "$tmp/key.pem" -out "$tmp/cert.pem" 2>/dev/null
+openssl pkcs12 -export -inkey "$tmp/key.pem" -in "$tmp/cert.pem" -name "$name" \
+    -out "$tmp/id.p12" -passout pass:"$password"
+security create-keychain -p "$password" "$keychain"
+security set-keychain-settings "$keychain"  # no auto-lock timeout
+security unlock-keychain -p "$password" "$keychain"
+security import "$tmp/id.p12" -k "$keychain" -P "$password" -T /usr/bin/codesign >/dev/null
+security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+echo "Created $name in $keychain. Rebuild the helper, then run authorize once more."

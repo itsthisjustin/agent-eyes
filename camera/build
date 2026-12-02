@@ -2,10 +2,18 @@
 set -eu
 cd "$(dirname "$0")"
 app="../.build/Agent Eyes Camera.app"
-if [ -x "$app/Contents/MacOS/AgentEyesCamera" ] && [ "$app/Contents/MacOS/AgentEyesCamera" -nt main.swift ] && [ "$app/Contents/Info.plist" -nt Info.plist ] && [ "$app/Contents/_CodeSignature/CodeResources" -nt entitlements.plist ]; then
+keychain="$HOME/Library/Application Support/Agent Eyes/signing.keychain-db"
+signed="$app/Contents/_CodeSignature/CodeResources"
+if [ -x "$app/Contents/MacOS/AgentEyesCamera" ] && [ "$app/Contents/MacOS/AgentEyesCamera" -nt main.swift ] && [ "$app/Contents/Info.plist" -nt Info.plist ] && [ "$signed" -nt entitlements.plist ] && { [ ! -f "$keychain" ] || [ "$signed" -nt "$keychain" ]; }; then
     exit 0
 fi
 mkdir -p "$app/Contents/MacOS"
 xcrun swiftc -O main.swift -o "$app/Contents/MacOS/AgentEyesCamera"
 cp Info.plist "$app/Contents/Info.plist"
-/usr/bin/codesign --force --sign - --entitlements entitlements.plist "$app"
+# A stable identity (camera/signing-setup) keeps the Camera permission across rebuilds.
+if [ -f "$keychain" ]; then
+    security unlock-keychain -p "$(cat "$HOME/Library/Application Support/Agent Eyes/signing.password")" "$keychain"
+    /usr/bin/codesign --force --sign "Agent Eyes Camera Local" --keychain "$keychain" --entitlements entitlements.plist "$app"
+else
+    /usr/bin/codesign --force --sign - --entitlements entitlements.plist "$app"
+fi
