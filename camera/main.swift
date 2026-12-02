@@ -40,6 +40,39 @@ final class Frames: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
     var pendingRequest = ""
     var lastRequest = ""
     var lastActivity = ProcessInfo.processInfo.systemUptime
+    // A recording request is "<token> <angle> <seconds> <scale>": every frame for that
+    // long goes to rec-<token>/<index>-<ms>.jpg, then frame.jpg answers with a JSON summary.
+    var recording: (token: String, angle: String, start: CMTime, end: CMTime, scale: CGFloat,
+                    folder: URL, count: Int)?
+
+    func jpeg(_ buffer: CVPixelBuffer, angle: String, scale: CGFloat, quality: CGFloat) -> Data? {
+        let orientation: CGImagePropertyOrientation = ["90": .right, "180": .down, "270": .left][angle] ?? .up
+        var image = CIImage(cvPixelBuffer: buffer).oriented(orientation)
+        if scale < 1 { image = image.transformed(by: CGAffineTransform(scaleX: scale, y: scale)) }
+        return context.jpegRepresentation(of: image, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!,
+            options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: quality])
+    }
+
+    func record(_ buffer: CVPixelBuffer, at timestamp: CMTime) {
+        guard var rec = recording else { return }
+        let elapsed = (timestamp - rec.start).seconds
+        if timestamp >= rec.end {
+            recording = nil
+            let summary = "{\"folder\": \"\(rec.folder.lastPathComponent)\", \"count\": \(rec.count)}"
+            do {
+                try (Data(rec.token.utf8) + Data(summary.utf8)).write(
+                    to: directory.appendingPathComponent("frame.jpg"), options: .atomic)
+            } catch { fail(error.localizedDescription) }
+            return
+        }
+        guard let data = jpeg(buffer, angle: rec.angle, scale: rec.scale, quality: 0.8) else {
+            fail("Could not encode camera frame.")
+        }
+        let name = String(format: "%05d-%06d.jpg", rec.count, Int((elapsed * 1000).rounded()))
+        do { try data.write(to: rec.folder.appendingPathComponent(name)) } catch { fail(error.localizedDescription) }
+        rec.count += 1
+        recording = rec
+    }
 
     func captureOutput(_ output: AVCaptureOutput, didOutput sample: CMSampleBuffer,
                        from connection: AVCaptureConnection) {
@@ -49,10 +82,33 @@ final class Frames: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         guard let firstFrame, (timestamp - firstFrame).seconds >= 0.5,
               let buffer = CMSampleBufferGetImageBuffer(sample) else { return }
         let now = ProcessInfo.processInfo.systemUptime
+        if recording != nil {
+            lastActivity = now
+            record(buffer, at: timestamp)
+            return
+        }
         let request = (try? String(contentsOf: directory.appendingPathComponent("request"),
                                    encoding: .utf8)) ?? ""
         guard !request.isEmpty, request != lastRequest else {
             if now - lastActivity >= 15 { exit(0) }
+            return
+        }
+        let fields = request.split(separator: " ").map(String.init)
+        if fields.count == 4 {
+            // Recording starts on the first sample after the request; the client sends its
+            // command once "rolling" names the token, so the change is on camera from its start.
+            guard let seconds = Double(fields[2]), seconds > 0, seconds <= 30,
+                  let scale = Double(fields[3]), scale > 0, scale <= 1 else { fail("Malformed recording request.") }
+            lastRequest = request
+            lastActivity = now
+            let folder = directory.appendingPathComponent("rec-" + fields[0], isDirectory: true)
+            do {
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                try Data(fields[0].utf8).write(to: directory.appendingPathComponent("rolling"), options: .atomic)
+            } catch { fail(error.localizedDescription) }
+            recording = (fields[0], fields[1], timestamp, timestamp + CMTime(seconds: seconds, preferredTimescale: 1000),
+                         CGFloat(scale), folder, 0)
+            record(buffer, at: timestamp)
             return
         }
         // Use a sample delivered after the request was observed, including after a firmware step.
@@ -64,15 +120,10 @@ final class Frames: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate {
         lastActivity = now
         let parts = request.split(separator: " ")
         guard parts.count == 2 else { fail("Malformed frame request.") }
-        let orientation: CGImagePropertyOrientation = ["90": .right, "180": .down,
-                                                       "270": .left][String(parts[1])] ?? .up
-        let image = CIImage(cvPixelBuffer: buffer).oriented(orientation)
-        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
-        guard let jpeg = context.jpegRepresentation(of: image, colorSpace: colorSpace,
-              options: [kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.9])
+        guard let still = jpeg(buffer, angle: String(parts[1]), scale: 1, quality: 0.9)
         else { fail("Could not encode camera frame.") }
         do {
-            try (Data(parts[0].utf8) + jpeg).write(to: directory.appendingPathComponent("frame.jpg"),
+            try (Data(parts[0].utf8) + still).write(to: directory.appendingPathComponent("frame.jpg"),
                                                   options: .atomic)
         } catch { fail(error.localizedDescription) }
     }

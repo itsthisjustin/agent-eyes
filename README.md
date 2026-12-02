@@ -98,6 +98,7 @@ The serial defaults are 115200 baud, 8N1, LF termination and a 0.5-second receiv
 | `read` | JSON containing serial bytes received without sending anything. |
 | `send COMMAND` | JSON containing write status and the serial receive window. |
 | `step COMMAND [-o PATH]` | Sends once, reads, waits for settling, then opens the camera. JPEG to stdout or PATH, serial JSON to stderr. |
+| `record [COMMAND] -o DIR [--duration S] [--scale F]` | Films a change: every camera frame for S seconds (default 3, at most 30) as `DIR/<index>-<ms>.jpg`, scaled by F (default 0.5). COMMAND is sent once the camera is rolling, so the change is filmed from its start. Serial JSON to stdout. |
 | `session` | Holds the serial port open until stdin closes. One JSON result per input line. |
 
 For an interactive agent, launch `./agent-eyes session` locally, or over SSH as below. Write one request, flush stdin, and read one response line before choosing the next action. The heredoc shows a reproducible two-request exchange.
@@ -109,7 +110,7 @@ ssh -T "$BENCH_HOST" "'$BENCH_CLI' session" > results.jsonl <<'JSONL'
 JSONL
 ```
 
-Session operations are `frame`, `read`, `send` and `step`. For `send` or `step`, supply the firmware command in the request’s `command` field. Responses echo the optional `id` and include `ok`. Each optical result contains `frame.mime` and `frame.base64`. Decode the latter into a JPEG or supply the base64 image directly to a vision API. Serial results contain `serial.bytes` and either `serial.text` (UTF-8) or `serial.base64` (other bytes).
+Session operations are `frame`, `read`, `send`, `step` and `record`. A `record` request takes optional `command`, `duration` and `scale` and returns `frames`, a list of `{t_ms, mime, base64}`. For `send` or `step`, supply the firmware command in the request’s `command` field. Responses echo the optional `id` and include `ok`. Each optical result contains `frame.mime` and `frame.base64`. Decode the latter into a JPEG or supply the base64 image directly to a vision API. Serial results contain `serial.bytes` and either `serial.text` (UTF-8) or `serial.base64` (other bytes).
 
 ```python
 import base64

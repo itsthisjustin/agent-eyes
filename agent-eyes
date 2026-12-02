@@ -11,6 +11,7 @@ import math
 import os
 from pathlib import Path
 import select
+import shutil
 import secrets
 import socket
 import threading
@@ -58,8 +59,10 @@ def set_rotation(turn):
         return angle
 
 
-def warm_frame(selector, rotate):
+def warm_frame(selector, rotate, record=None, on_rolling=None):
     # The helper owns worker.lock while warming up and between requests.
+    # record=(seconds, scale) asks for every frame over that time instead of one;
+    # on_rolling runs once the helper reports the recording has started.
     key = hashlib.sha256(json.dumps(selector).encode()).hexdigest()[:24]
     directory = BUILD / ("capture-" + key)
     directory.mkdir(mode=0o700, exist_ok=True)
@@ -68,9 +71,12 @@ def warm_frame(selector, rotate):
     token = uuid.uuid4().hex
     result = directory / "frame.jpg"
     angle = saved_rotation() if rotate is None else rotate
+    rolling = directory / "rolling"
     result.unlink(missing_ok=True)
     error.unlink(missing_ok=True)
-    write_atomic(request, f"{token} {angle}".encode())
+    rolling.unlink(missing_ok=True)
+    extra = f" {record[0]:g} {record[1]:g}" if record else ""
+    write_atomic(request, f"{token} {angle}{extra}".encode())
     try:
         deadline = time.monotonic() + 110
         next_check = 0
@@ -78,11 +84,22 @@ def warm_frame(selector, rotate):
             while time.monotonic() < deadline:
                 if error.exists():
                     raise HarnessError(error.read_text())
+                if on_rolling and rolling.exists() and rolling.read_text() == token:
+                    rolling.unlink(missing_ok=True)
+                    on_rolling()
+                    on_rolling = None
                 if result.exists():
                     # Ignore a late reply to an interrupted request.
                     payload = result.read_bytes()
                     if payload.startswith(token.encode()):
-                        return payload[len(token):]
+                        if not record:
+                            return payload[len(token):]
+                        folder = directory / json.loads(payload[len(token):])["folder"]
+                        try:
+                            frames = sorted(folder.glob("*.jpg"))
+                            return [(int(f.stem.split("-")[1]), f.read_bytes()) for f in frames]
+                        finally:
+                            shutil.rmtree(folder, ignore_errors=True)
                 now = time.monotonic()
                 if now >= next_check:
                     try:
@@ -101,15 +118,16 @@ def warm_frame(selector, rotate):
     finally:
         request.unlink(missing_ok=True)
         result.unlink(missing_ok=True)
+        rolling.unlink(missing_ok=True)
 
 
-def camera(operation, selector=None, rotate=None):
+def camera(operation, selector=None, rotate=None, record=None, on_rolling=None):
     BUILD.mkdir(exist_ok=True)
     with (BUILD / "camera.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         subprocess.run([ROOT / "camera/build"], check=True, stdout=sys.stderr)
-        if operation == "frame":
-            return warm_frame(selector, rotate)
+        if operation in ("frame", "record"):
+            return warm_frame(selector, rotate, record, on_rolling)
         with tempfile.TemporaryDirectory(prefix="agent-eyes-") as tmp:
             args = ["/usr/bin/open", "-g", "-n", "-W", "-a", APP, "--args", operation, tmp]
             if selector is not None:
@@ -415,8 +433,10 @@ def send(fd, command, ending):
 
 
 def execute(op, fd, args, request, result):
-    if op not in ("frame", "send", "read", "step"):
-        raise HarnessError("Expected op frame, read, send, or step.")
+    if op not in ("frame", "send", "read", "step", "record"):
+        raise HarnessError("Expected op frame, read, send, step, or record.")
+    if op == "record":
+        return record(fd, args, request, result)
     read_time = seconds(request.get("read_time", args.read_time))
     settle = seconds(request.get("settle", args.settle))
     if op in ("step", "send"):
@@ -433,6 +453,31 @@ def execute(op, fd, args, request, result):
     if op in ("step", "frame"):
         return camera("frame", args.camera, args.rotate)
     return None
+
+
+def record(fd, args, request, result):
+    # Film a change: frames at the camera's rate for `duration` seconds, with the optional
+    # firmware command sent once the camera is rolling. Returns [(ms from start, jpeg)].
+    duration = seconds(request.get("duration", 3))
+    scale = float(request.get("scale", 0.5))
+    if not 0 < duration <= 30 or not 0 < scale <= 1:
+        raise HarnessError("Expected duration in (0, 30] seconds and scale in (0, 1].")
+    command = request.get("command")
+    if command is not None and fd is None:
+        raise HarnessError("Recording with a command needs the serial port.")
+    def start():
+        if command is None:
+            return
+        earlier = drain(fd)
+        if earlier:
+            result["serial_before"] = encode(earlier)
+        send(fd, command, args.eol)
+        result["sent"] = True
+
+    frames = camera("record", args.camera, args.rotate, (duration, scale), start)
+    if command is not None:
+        result["serial"] = encode(drain(fd))
+    return frames
 
 
 ERRORS = (HarnessError, OSError, termios.error, ValueError, subprocess.SubprocessError)
@@ -489,7 +534,10 @@ def run_session(fd, args):
             if "id" in request:
                 result["id"] = request["id"]
             frame = execute(request.get("op"), fd, args, request, result)
-            if frame is not None:
+            if isinstance(frame, list):
+                result["frames"] = [{"t_ms": t, "mime": "image/jpeg", "base64": base64.b64encode(f).decode("ascii")}
+                                    for t, f in frame]
+            elif frame is not None:
                 result["frame"] = {"mime": "image/jpeg", "base64": base64.b64encode(frame).decode("ascii")}
             result["ok"] = True
         except ERRORS + (TypeError,) as exc:
@@ -538,6 +586,11 @@ def main():
             sub.add_argument("command")
         if op in ("frame", "step"):
             sub.add_argument("-o", "--output", help="Local JPEG path (default: binary stdout)")
+    recorder = subs.add_parser("record", help="Film a change: every camera frame for a while, optionally sending a command")
+    recorder.add_argument("command", nargs="?", help="Firmware command, sent once the camera is rolling")
+    recorder.add_argument("-o", "--output", required=True, help="Folder for <index>-<ms>.jpg frames")
+    recorder.add_argument("--duration", type=seconds, default=3, help="Seconds to film (default 3, at most 30)")
+    recorder.add_argument("--scale", type=float, default=0.5, help="Frame size relative to 1920x1080 (default 0.5)")
     args = parser.parse_args()
     result = {}
     try:
@@ -561,13 +614,21 @@ def main():
             return 0
         if args.op in ("frame", "step") and not args.output and sys.stdout.isatty():
             raise HarnessError("Use -o PATH or redirect JPEG stdout.")
-        context = contextlib.nullcontext() if args.op == "frame" else serial_port(select_port(args.port), args.baud)
+        camera_only = args.op == "frame" or (args.op == "record" and args.command is None)
+        context = contextlib.nullcontext() if camera_only else serial_port(select_port(args.port), args.baud)
         with context as fd:
             if args.op == "session":
                 run_session(fd, args)
                 return 0
             frame = execute(args.op, fd, args, vars(args), result)
-            if frame is not None:
+            if isinstance(frame, list):
+                folder = Path(args.output)
+                folder.mkdir(parents=True, exist_ok=True)
+                for index, (t, data) in enumerate(frame):
+                    write_atomic(folder / f"{index:05d}-{t:06d}.jpg", data)
+                result["frames"] = len(frame)
+                print(json.dumps(result))
+            elif frame is not None:
                 if args.output:
                     write_atomic(Path(args.output), frame)
                 else:

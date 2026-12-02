@@ -3,9 +3,10 @@
 
   session-call start COMMAND...   launch the session in the background, e.g.
                                   session-call start ssh -T host "'/path/agent-eyes' session"
-  session-call OP [COMMAND] [--settle S] [--read-time S] [-o PATH]
-                                  send one request (frame, read, send, step), wait for its
-                                  reply, save any frame to PATH, print the reply as JSON
+  session-call OP [COMMAND] [--settle S] [--read-time S] [--duration S] [--scale F] [-o PATH]
+                                  send one request (frame, read, send, step, record), wait for
+                                  its reply, save any frame to PATH (record: a folder of
+                                  <index>-<ms>.jpg), print the reply as JSON
   session-call stop               end the session and release the serial port
 
 State lives in $AGENT_EYES_SESSION_DIR (default ./.session).
@@ -64,6 +65,10 @@ def call(args):
         request["settle"] = args.settle
     if args.read_time is not None:
         request["read_time"] = args.read_time
+    if args.duration is not None:
+        request["duration"] = args.duration
+    if args.scale is not None:
+        request["scale"] = args.scale
     with IN.open("a") as stream:
         stream.write(json.dumps(request) + "\n")
     deadline = time.time() + args.timeout
@@ -78,6 +83,13 @@ def call(args):
                 path = Path(args.output or DIR / f"frame-{rid}.jpg")
                 path.write_bytes(base64.b64decode(reply["frame"]["base64"]))
                 reply["frame"] = str(path)
+            if "frames" in reply:
+                folder = Path(args.output or DIR / f"record-{rid}")
+                folder.mkdir(parents=True, exist_ok=True)
+                for index, frame in enumerate(reply["frames"]):
+                    (folder / f"{index:05d}-{frame['t_ms']:06d}.jpg").write_bytes(base64.b64decode(frame["base64"]))
+                reply["frames"] = {"folder": str(folder), "count": len(reply["frames"]),
+                                   "t_ms": [frame["t_ms"] for frame in reply["frames"]]}
             print(json.dumps(reply))
             sys.exit(0 if reply.get("ok") else 1)
         if not alive():
@@ -94,11 +106,13 @@ def main():
     if sys.argv[1:] == ["stop"]:
         return stop()
     parser = argparse.ArgumentParser(description="Send one request to a running session.")
-    parser.add_argument("op", choices=["frame", "read", "send", "step"])
+    parser.add_argument("op", choices=["frame", "read", "send", "step", "record"])
     parser.add_argument("command", nargs="?")
     parser.add_argument("--settle", type=float)
     parser.add_argument("--read-time", type=float)
-    parser.add_argument("-o", "--output")
+    parser.add_argument("-o", "--output", help="JPEG path, or a folder for record")
+    parser.add_argument("--duration", type=float, help="record: seconds to film")
+    parser.add_argument("--scale", type=float, help="record: frame size relative to 1920x1080")
     parser.add_argument("--timeout", type=float, default=60)
     call(parser.parse_args())
 

@@ -44,3 +44,13 @@ Each shell call an agent makes is separate, so nothing holds `session` open betw
 Each call prints the reply as one JSON line, with `frame` replaced by the saved path. State lives in `$AGENT_EYES_SESSION_DIR` (default `./.session`). In zsh, quote each command as one argument: an unsplit variable silently sends the wrong text.
 
 For CrossPoint taps, use the firmware framebuffer or the calibrated camera viewer (`view --tap`). Raw camera fractions include the bezel and perspective distortion.
+
+## Film a transition
+
+A still cannot show how a change looks while it happens (a flash, a crossfade, ghost text fading). `record` keeps every camera frame for a few seconds and sends the firmware command once the camera is rolling:
+
+```sh
+./session-call record "${FIRMWARE_COMMAND:?}" --duration 2 -o turn/
+```
+
+The frames are `turn/<index>-<ms>.jpg` at the camera's rate (30 fps on the IPEVO V4K). Compare each frame with the first and last to time the change, and look at the frames in between for flashes or leftover content. Rebuilding the camera helper (any change to `camera/main.swift`) can reset the Mac's camera permission; run `authorize` again and click Allow on the hardware host's desktop.
