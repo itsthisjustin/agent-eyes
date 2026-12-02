@@ -194,12 +194,16 @@ func run() {
         let pixels = Int64(size.width) * Int64(size.height)
         return (pixels, format.videoSupportedFrameRateRanges.map(\.maxFrameRate).max() ?? 0)
     }
+    // USB cameras can report nominal 30 fps as 29.97 or 30.00003.
+    func supportsMotion(_ range: AVFrameRateRange) -> Bool {
+        range.minFrameRate <= 30.05 && range.maxFrameRate >= 29.95
+    }
     var formats = camera.formats.filter { $0.formatDescription.mediaType == .video }
     if frames.motion {
         formats = formats.filter { format in
             let size = format.formatDescription.dimensions
             return size.width == 1920 && size.height == 1080 &&
-                format.videoSupportedFrameRateRanges.contains { $0.minFrameRate <= 30 && $0.maxFrameRate >= 30 }
+                format.videoSupportedFrameRateRanges.contains(where: supportsMotion)
         }
         if formats.isEmpty { fail("Camera does not support 1920×1080 at 30 fps. Use --mode detail.") }
     }
@@ -208,8 +212,8 @@ func run() {
         try camera.lockForConfiguration()
         defer { camera.unlockForConfiguration() }
         camera.activeFormat = format
-        if frames.motion {
-            let duration = CMTime(value: 1, timescale: 30)
+        if frames.motion, let range = format.videoSupportedFrameRateRanges.first(where: supportsMotion) {
+            let duration = min(range.maxFrameDuration, max(range.minFrameDuration, CMTime(value: 1, timescale: 30)))
             camera.activeVideoMinFrameDuration = duration
             camera.activeVideoMaxFrameDuration = duration
         }
